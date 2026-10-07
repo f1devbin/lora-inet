@@ -1,8 +1,10 @@
 #include "config.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "app/config_migrate.h"
 #include "bootloader_random.h"
 #include "crypto/hash.h"
 #include "esp_log.h"
@@ -22,22 +24,16 @@ static const char *TAG = "config";
 
 #define CFG_NS        "cfg"
 #define CFG_KEY       "blob"
-#define CFG_MAGIC     0x4C474346u   // "LGCF"
-#define CFG_VERSION   2   // 2: default_pass up to 32 chars
+#define CFG_KEY_PREV  "blob_prev"   // blob as it was before the last migration (OTA rollback)
+#define CORE_NS       "core"        // critical fields, version-independent (salvage)
 #define PBKDF2_ITERS  2048
-
-typedef struct {
-    uint32_t     magic;
-    uint16_t     version;
-    uint16_t     size;
-    app_config_t cfg;
-} cfg_blob_t;
 
 static app_config_t      s_cfg;
 static SemaphoreHandle_t s_lock;
 static uint8_t           s_mac[6];
 static char              s_device_id[13];
 static char              s_short_id[5];
+static const char       *s_load_note = "";
 
 static void random_string(char *out, size_t len)
 {
@@ -101,46 +97,170 @@ static void set_defaults(app_config_t *c)
     c->services        = SVC_TUNNEL | SVC_DATA;
     c->relay_enabled   = false;
     c->hop_limit       = CFG_HOP_LIMIT_DEFAULT;
+
+    c->setup_done      = false;
+    strlcpy(c->name, c->ap_ssid, sizeof(c->name));
 }
+
+// ---------------------------------------------------------------- core keys
+// Critical fields stored as individual, version-independent NVS keys. They let any
+// firmware version (older after an OTA rollback, or newer with a broken migration)
+// keep the device reachable: role, radio, network key, passwords, Wi-Fi.
+
+static void save_core(nvs_handle_t h, const app_config_t *c)
+{
+    nvs_set_u8(h, "role", c->role);
+    nvs_set_u8(h, "slot", c->slot);
+    nvs_set_u8(h, "lprof", c->lora_profile);
+    nvs_set_u32(h, "lfreq", c->lora.freq_hz);
+    nvs_set_u8(h, "lsf", c->lora.sf);
+    nvs_set_u8(h, "lbw", c->lora.bw);
+    nvs_set_u8(h, "lcr", c->lora.cr);
+    nvs_set_u8(h, "lsync", c->lora.sync_word);
+    nvs_set_u16(h, "lpre", c->lora.preamble);
+    nvs_set_i8(h, "lpwr", c->lora.power_dbm);
+    nvs_set_u8(h, "lhp", c->lora.high_power);
+    nvs_set_u8(h, "duty", c->duty_limit);
+    nvs_set_blob(h, "netkey", c->net_key, sizeof(c->net_key));
+    nvs_set_u8(h, "nkset", c->net_key_set);
+    nvs_set_blob(h, "wsalt", c->web_salt, sizeof(c->web_salt));
+    nvs_set_blob(h, "whash", c->web_hash, sizeof(c->web_hash));
+    nvs_set_u8(h, "wdef", c->web_pass_is_default);
+    nvs_set_str(h, "defpass", c->default_pass);
+    nvs_set_str(h, "apssid", c->ap_ssid);
+    nvs_set_str(h, "appass", c->ap_pass);
+    nvs_set_str(h, "stassid", c->sta_ssid);
+    nvs_set_str(h, "stapass", c->sta_pass);
+}
+
+static bool get_blob_exact(nvs_handle_t h, const char *key, void *out, size_t len)
+{
+    size_t n = len;
+    return nvs_get_blob(h, key, out, &n) == ESP_OK && n == len;
+}
+
+static void get_str(nvs_handle_t h, const char *key, char *out, size_t cap)
+{
+    size_t n = cap;
+    if (nvs_get_str(h, key, out, &n) != ESP_OK) {
+        out[0] = '\0';
+    }
+}
+
+// Overlays core keys onto *c (which holds defaults). Returns false if no core keys exist.
+static bool load_core(app_config_t *c)
+{
+    nvs_handle_t h;
+    if (nvs_open(CORE_NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    uint8_t u8;
+    bool found = nvs_get_u8(h, "role", &u8) == ESP_OK;
+    if (found) {
+        c->role = u8;
+        nvs_get_u8(h, "slot", &c->slot);
+        nvs_get_u8(h, "lprof", &c->lora_profile);
+
+        lora_params_t l = c->lora;
+        nvs_get_u32(h, "lfreq", &l.freq_hz);
+        nvs_get_u8(h, "lsf", &l.sf);
+        nvs_get_u8(h, "lbw", &l.bw);
+        nvs_get_u8(h, "lcr", &l.cr);
+        nvs_get_u8(h, "lsync", &l.sync_word);
+        nvs_get_u16(h, "lpre", &l.preamble);
+        nvs_get_i8(h, "lpwr", &l.power_dbm);
+        if (nvs_get_u8(h, "lhp", &u8) == ESP_OK) {
+            l.high_power = u8 != 0;
+        }
+        if (lora_params_validate(&l) == NULL) {
+            c->lora = l;
+        }
+        nvs_get_u8(h, "duty", &c->duty_limit);
+
+        if (nvs_get_u8(h, "nkset", &u8) == ESP_OK && u8 &&
+            get_blob_exact(h, "netkey", c->net_key, sizeof(c->net_key))) {
+            c->net_key_set = true;
+        }
+        uint8_t salt[CFG_SALT_LEN], hash[CFG_HASH_LEN];
+        if (get_blob_exact(h, "wsalt", salt, sizeof(salt)) && get_blob_exact(h, "whash", hash, sizeof(hash))) {
+            memcpy(c->web_salt, salt, sizeof(salt));
+            memcpy(c->web_hash, hash, sizeof(hash));
+            c->web_pass_is_default = nvs_get_u8(h, "wdef", &u8) == ESP_OK ? u8 != 0 : false;
+            get_str(h, "defpass", c->default_pass, sizeof(c->default_pass));
+        }
+        char buf[CFG_PASS_MAX + 1];
+        get_str(h, "apssid", buf, sizeof(buf));
+        if (buf[0]) {
+            strlcpy(c->ap_ssid, buf, sizeof(c->ap_ssid));
+        }
+        get_str(h, "appass", buf, sizeof(buf));
+        if (strlen(buf) >= CFG_PASS_MIN) {
+            strlcpy(c->ap_pass, buf, sizeof(c->ap_pass));
+        }
+        get_str(h, "stassid", c->sta_ssid, sizeof(c->sta_ssid));
+        get_str(h, "stapass", c->sta_pass, sizeof(c->sta_pass));
+        c->setup_done = true;   // salvaged devices were configured before
+        memset(buf, 0, sizeof(buf));
+    }
+    nvs_close(h);
+    return found;
+}
+
+// ---------------------------------------------------------------- blob
 
 static esp_err_t save_locked(void)
 {
+    uint8_t *blob = malloc(config_blob_size());
+    if (!blob) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t len = config_encode(&s_cfg, blob, config_blob_size());
+
     nvs_handle_t h;
     esp_err_t err = nvs_open(CFG_NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        return err;
-    }
-    cfg_blob_t blob = {
-        .magic = CFG_MAGIC, .version = CFG_VERSION, .size = sizeof(app_config_t), .cfg = s_cfg,
-    };
-    err = nvs_set_blob(h, CFG_KEY, &blob, sizeof(blob));
     if (err == ESP_OK) {
-        err = nvs_commit(h);
+        err = nvs_set_blob(h, CFG_KEY, blob, len);
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
     }
-    nvs_close(h);
-    memset(&blob, 0, sizeof(blob));
+    memset(blob, 0, len);
+    free(blob);
+
+    nvs_handle_t core;
+    if (err == ESP_OK && nvs_open(CORE_NS, NVS_READWRITE, &core) == ESP_OK) {
+        save_core(core, &s_cfg);
+        nvs_commit(core);
+        nvs_close(core);
+    }
     return err;
 }
 
-static bool load_locked(void)
+// Reads an NVS blob into a malloc'ed buffer (caller frees), NULL if absent.
+static uint8_t *read_blob(nvs_handle_t h, const char *key, size_t *len)
+{
+    *len = 0;
+    if (nvs_get_blob(h, key, NULL, len) != ESP_OK || *len == 0 || *len > 4096) {
+        return NULL;
+    }
+    uint8_t *buf = malloc(*len);
+    if (buf && nvs_get_blob(h, key, buf, len) != ESP_OK) {
+        free(buf);
+        buf = NULL;
+    }
+    return buf;
+}
+
+static void store_prev_blob(const uint8_t *blob, size_t len)
 {
     nvs_handle_t h;
-    if (nvs_open(CFG_NS, NVS_READONLY, &h) != ESP_OK) {
-        return false;
+    if (nvs_open(CFG_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_blob(h, CFG_KEY_PREV, blob, len) == ESP_OK) {
+            nvs_commit(h);
+        }
+        nvs_close(h);
     }
-    cfg_blob_t blob;
-    size_t len = sizeof(blob);
-    esp_err_t err = nvs_get_blob(h, CFG_KEY, &blob, &len);
-    nvs_close(h);
-
-    bool ok = err == ESP_OK && len == sizeof(blob) && blob.magic == CFG_MAGIC &&
-              blob.version == CFG_VERSION && blob.size == sizeof(app_config_t);
-    if (ok) {
-        s_cfg = blob.cfg;
-        ok = lora_params_validate(&s_cfg.lora) == NULL;
-    }
-    memset(&blob, 0, sizeof(blob));
-    return ok;
 }
 
 esp_err_t config_storage_init(void)
@@ -169,16 +289,88 @@ esp_err_t config_storage_init(void)
 
 esp_err_t config_load(void)
 {
-    esp_err_t err;
-    if (!load_locked()) {
-        ESP_LOGW(TAG, "no valid config stored, writing defaults");
+    nvs_handle_t h;
+    uint8_t *blob = NULL, *prev = NULL;
+    size_t len = 0, prev_len = 0;
+    if (nvs_open(CFG_NS, NVS_READONLY, &h) == ESP_OK) {
+        blob = read_blob(h, CFG_KEY, &len);
+        prev = read_blob(h, CFG_KEY_PREV, &prev_len);
+        nvs_close(h);
+    }
+
+    uint16_t ver = 0;
+    cfg_decode_result_t res = blob ? config_decode(blob, len, &s_cfg, &ver) : CFG_DECODE_INVALID;
+    bool save = false;
+
+    if (res == CFG_DECODE_NEWER && prev) {
+        // Written by newer firmware (OTA rollback): use the pre-migration copy.
+        uint16_t pver = 0;
+        cfg_decode_result_t pres = config_decode(prev, prev_len, &s_cfg, &pver);
+        if (pres == CFG_DECODE_CURRENT || pres == CFG_DECODE_MIGRATED) {
+            ESP_LOGW(TAG, "config v%u is newer than this firmware (v%u): using previous copy v%u",
+                     ver, CFG_VERSION_CURRENT, pver);
+            s_load_note = "restored previous copy (rollback)";
+            res = pres;
+            save = true;
+        }
+    }
+
+    switch (res) {
+    case CFG_DECODE_CURRENT:
+        s_load_note = s_load_note[0] ? s_load_note : "loaded";
+        break;
+    case CFG_DECODE_MIGRATED:
+        ESP_LOGW(TAG, "config migrated v%u -> v%u", ver, CFG_VERSION_CURRENT);
+        if (blob) {
+            store_prev_blob(blob, len);   // keep the old blob for a rollback
+        }
+        s_load_note = s_load_note[0] ? s_load_note : "migrated";
+        save = true;
+        break;
+    default:
         set_defaults(&s_cfg);
-        err = save_locked();
+        if (load_core(&s_cfg)) {
+            ESP_LOGW(TAG, "config unreadable (v%u): salvaged role, radio, network key, passwords, Wi-Fi", ver);
+            s_load_note = "salvaged from core keys";
+        } else {
+            ESP_LOGW(TAG, "no stored config, writing defaults");
+            s_load_note = "defaults";
+        }
+        save = true;
+        break;
+    }
+
+    if (lora_params_validate(&s_cfg.lora) != NULL) {
+        ESP_LOGW(TAG, "stored radio parameters invalid, using FAST defaults");
+        s_cfg.lora_profile = LORA_PROFILE_FAST;
+        s_cfg.lora.freq_hz = LORA_DEFAULT_FREQ_HZ;
+        s_cfg.lora.sync_word = LORA_DEFAULT_SYNC;
+        s_cfg.lora.power_dbm = LORA_DEFAULT_POWER_DBM;
+        s_cfg.lora.high_power = false;
+        lora_profile_apply(LORA_PROFILE_FAST, &s_cfg.lora);
+        save = true;
+    }
+
+    if (blob) {
+        memset(blob, 0, len);
+        free(blob);
+    }
+    if (prev) {
+        memset(prev, 0, prev_len);
+        free(prev);
+    }
+    if (save) {
+        esp_err_t err = save_locked();
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "save defaults failed: %s", esp_err_to_name(err));
+            ESP_LOGE(TAG, "saving config failed: %s", esp_err_to_name(err));
         }
     }
     return ESP_OK;
+}
+
+const char *config_load_note(void)
+{
+    return s_load_note;
 }
 
 void config_get(app_config_t *out)
@@ -203,17 +395,26 @@ esp_err_t config_update(const app_config_t *in)
 
 esp_err_t config_factory_reset(void)
 {
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(CFG_NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        return err;
+    esp_err_t result = ESP_OK;
+    const char *namespaces[] = { CFG_NS, CORE_NS };
+    for (size_t i = 0; i < sizeof(namespaces) / sizeof(namespaces[0]); i++) {
+        nvs_handle_t h;
+        esp_err_t err = nvs_open(namespaces[i], NVS_READWRITE, &h);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            continue;
+        }
+        if (err == ESP_OK) {
+            err = nvs_erase_all(h);
+            if (err == ESP_OK) {
+                err = nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+        if (err != ESP_OK) {
+            result = err;
+        }
     }
-    err = nvs_erase_all(h);
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
-    }
-    nvs_close(h);
-    return err;
+    return result;
 }
 
 void config_mac(uint8_t mac[6])

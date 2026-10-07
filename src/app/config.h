@@ -21,6 +21,7 @@ typedef enum {
 #define CFG_DEFPASS_LEN  32   // stored first-boot password (generated or LGW_DEFAULT_PASS)
 #define CFG_GENPASS_LEN  10   // length of a generated password
 #define CFG_FAV_MAX      16
+#define CFG_NAME_MAX     16   // device name shown to neighbours
 
 // Services carried over LoRa (bitmask)
 #define SVC_TUNNEL       0x01   // IP tunnel
@@ -64,10 +65,16 @@ typedef struct {
     uint8_t  hop_limit;                   // max hops for frames this device originates (1..15)
     uint8_t  fav_count;
     uint8_t  favorites[CFG_FAV_MAX][6];   // device IDs (base MACs) allowed through this relay
+
+    // v3
+    bool     setup_done;                  // first-run setup wizard completed
+    char     name[CFG_NAME_MAX + 1];      // device name (neighbour list, OLED)
 } app_config_t;
+// Layout changes require a new config version and a migration: see app/config_layouts.h.
 
 esp_err_t config_storage_init(void);      // nvs_flash_init + device identity
-esp_err_t config_load(void);              // load stored config (writes defaults on first boot)
+esp_err_t config_load(void);              // load + migrate stored config (defaults on first boot)
+const char *config_load_note(void);       // "loaded", "migrated", "salvaged from core keys", "defaults"
 
 // Thread-safe snapshot / update. config_update() validates nothing: callers validate first.
 void      config_get(app_config_t *out);

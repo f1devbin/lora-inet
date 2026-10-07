@@ -1,0 +1,133 @@
+#include "config_migrate.h"
+
+#include <stddef.h>
+#include <string.h>
+
+#include "app/config_layouts.h"
+
+// Guard: the current struct must match the frozen copy of the current version.
+// If this fails, app_config_t was changed without adding a new config version.
+_Static_assert(sizeof(app_config_t) == sizeof(cfg_v3_t), "app_config_t changed: add config version + migration");
+_Static_assert(offsetof(app_config_t, name) == offsetof(cfg_v3_t, name), "app_config_t layout differs from cfg_v3_t");
+_Static_assert(sizeof(lora_params_t) == sizeof(cfg_lora_v1_t), "lora_params_t changed: add config version + migration");
+
+static void copy_str(char *dst, size_t dst_size, const char *src, size_t src_size)
+{
+    size_t n = strnlen(src, src_size);
+    if (n >= dst_size) {
+        n = dst_size - 1;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void migrate_v1_to_v2(const cfg_v1_t *in, cfg_v2_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->role = in->role;
+    memcpy(out->sta_ssid, in->sta_ssid, sizeof(out->sta_ssid));
+    memcpy(out->sta_pass, in->sta_pass, sizeof(out->sta_pass));
+    memcpy(out->ap_ssid, in->ap_ssid, sizeof(out->ap_ssid));
+    memcpy(out->ap_pass, in->ap_pass, sizeof(out->ap_pass));
+    out->ap_channel = in->ap_channel;
+    out->ap_max_conn = in->ap_max_conn;
+    memcpy(out->web_salt, in->web_salt, sizeof(out->web_salt));
+    memcpy(out->web_hash, in->web_hash, sizeof(out->web_hash));
+    out->web_pass_is_default = in->web_pass_is_default;
+    copy_str(out->default_pass, sizeof(out->default_pass), in->default_pass, sizeof(in->default_pass));
+    out->lora_profile = in->lora_profile;
+    out->lora = in->lora;
+    out->duty_limit = in->duty_limit;
+    memcpy(out->net_key, in->net_key, sizeof(out->net_key));
+    out->net_key_set = in->net_key_set;
+    out->slot = in->slot;
+    out->services = in->services;
+    out->relay_enabled = in->relay_enabled;
+    out->hop_limit = in->hop_limit;
+    out->fav_count = in->fav_count;
+    memcpy(out->favorites, in->favorites, sizeof(out->favorites));
+}
+
+void config_fill_new_defaults_v3(app_config_t *c)
+{
+    // A device whose password was already changed by the user counts as set up.
+    c->setup_done = !c->web_pass_is_default;
+    copy_str(c->name, sizeof(c->name), c->ap_ssid, sizeof(c->ap_ssid));
+}
+
+static void migrate_v2_to_v3(const cfg_v2_t *in, app_config_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    // v3 only appends fields: v2 is a prefix of the current layout.
+    _Static_assert(offsetof(cfg_v2_t, favorites) == offsetof(cfg_v3_t, favorites), "v2 must be a prefix of v3");
+    memcpy(out, in, offsetof(cfg_v2_t, favorites) + sizeof(in->favorites));
+    config_fill_new_defaults_v3(out);
+}
+
+cfg_decode_result_t config_decode(const uint8_t *blob, size_t len, app_config_t *out, uint16_t *version_found)
+{
+    cfg_header_t h;
+    if (!blob || len < sizeof(h)) {
+        return CFG_DECODE_INVALID;
+    }
+    memcpy(&h, blob, sizeof(h));
+    if (h.magic != CFG_MAGIC) {
+        return CFG_DECODE_INVALID;
+    }
+    if (version_found) {
+        *version_found = h.version;
+    }
+    const uint8_t *body = blob + sizeof(h);
+    const size_t body_len = len - sizeof(h);
+    if (h.size != body_len) {
+        return CFG_DECODE_INVALID;
+    }
+    if (h.version > CFG_VERSION_CURRENT) {
+        return CFG_DECODE_NEWER;
+    }
+
+    switch (h.version) {
+    case 1: {
+        cfg_v1_t v1;
+        cfg_v2_t v2;
+        if (body_len != sizeof(v1)) {
+            return CFG_DECODE_INVALID;
+        }
+        memcpy(&v1, body, sizeof(v1));
+        migrate_v1_to_v2(&v1, &v2);
+        migrate_v2_to_v3(&v2, out);
+        memset(&v1, 0, sizeof(v1));
+        memset(&v2, 0, sizeof(v2));
+        return CFG_DECODE_MIGRATED;
+    }
+    case 2: {
+        cfg_v2_t v2;
+        if (body_len != sizeof(v2)) {
+            return CFG_DECODE_INVALID;
+        }
+        memcpy(&v2, body, sizeof(v2));
+        migrate_v2_to_v3(&v2, out);
+        memset(&v2, 0, sizeof(v2));
+        return CFG_DECODE_MIGRATED;
+    }
+    case CFG_VERSION_CURRENT:
+        if (body_len != sizeof(app_config_t)) {
+            return CFG_DECODE_INVALID;
+        }
+        memcpy(out, body, sizeof(app_config_t));
+        return CFG_DECODE_CURRENT;
+    default:
+        return CFG_DECODE_INVALID;
+    }
+}
+
+size_t config_encode(const app_config_t *in, uint8_t *buf, size_t cap)
+{
+    if (cap < config_blob_size()) {
+        return 0;
+    }
+    const cfg_header_t h = { .magic = CFG_MAGIC, .version = CFG_VERSION_CURRENT, .size = sizeof(app_config_t) };
+    memcpy(buf, &h, sizeof(h));
+    memcpy(buf + sizeof(h), in, sizeof(app_config_t));
+    return config_blob_size();
+}
