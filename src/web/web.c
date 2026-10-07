@@ -223,8 +223,11 @@ static void session_create(char out[TOKEN_HEX_LEN + 1])
     xSemaphoreGive(s_lock);
 }
 
-static void sessions_clear_all(void)
+void web_logout_all(void)
 {
+    if (!s_lock) {
+        return;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     memset(s_sessions, 0, sizeof(s_sessions));
     xSemaphoreGive(s_lock);
@@ -531,7 +534,7 @@ static esp_err_t h_password(httpd_req_t *req)
     } else if (config_set_web_password(nw) != ESP_OK) {
         res = send_error(req, "500 Internal Server Error", "save failed");
     } else {
-        sessions_clear_all();   // every session must log in again
+        web_logout_all();   // every session must log in again
         res = send_ok(req, false);
     }
     cJSON_Delete(j);

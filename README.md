@@ -73,7 +73,7 @@ python3 -m venv venv && ./venv/bin/pip install platformio esptool
 
 First configuration:
 
-1. The display shows the generated password (`Pass: ...`, inverted line at the bottom).
+1. The display shows the generated password (inverted line at the bottom, below `Password:`). No display (or a broken one)? Use USB: `pass show` in a serial terminal (115200 baud), or set your own passwords with `./venv/bin/python tools/set_password.py <port> --ap`.
 2. Join Wi-Fi `LoRaGW-XXXX` (XXXX = last 4 hex digits of the MAC) with that password.
 3. Open `http://10.218.253.1/` (a fresh device is a CLIENT without a slot), log in with the same password.
 4. **Wi-Fi** page: choose the role. For SERVER enter the router SSID/password. Save and reboot.
@@ -81,6 +81,8 @@ First configuration:
 6. **LoRa** page: pick a profile. All boards must use the same settings.
 
 Default addresses: SERVER `http://10.218.254.1/`, unregistered CLIENT `http://10.218.253.1/`, registered CLIENT N `http://10.218.N.1/`.
+
+The generated password is created once (first start or factory reset) and stored in NVS; reboots do not change it. Passwords you set (web UI or USB) are stored permanently. For your own builds you can replace the random first-boot password with a fixed one in `src/config_local.h` (template `src/config_local.example.h`) or `platformio_override.ini` — both are git-ignored. It applies when a device starts with empty config (install with `--erase`, or after a factory reset).
 
 Factory reset without the web UI: press **RESET 5 times**, each time within 10 s after the board starts. Note: flashing and opening a serial monitor also reset the board; five such resets in quick succession trigger the factory reset too.
 
@@ -163,6 +165,8 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 **The display shows nothing.** Check the serial log (115200 baud). The firmware keeps running without a display.
 
 **`LoRa: NOT FOUND` / `RegVersion 0x00` or `0xFF`.** SPI does not answer: wrong board revision or a damaged module. See [docs/HARDWARE.md](docs/HARDWARE.md).
+
+**The display is broken / missing, where is the password?** Over USB. Serial console (115200 baud) commands: `help`, `pass show`, `pass set <new>` (web UI), `appass set <new>` (Wi-Fi AP, after reboot), `id`, `reboot`. Or the script: `./venv/bin/python tools/set_password.py /dev/serial/by-id/<port> --ap` (asks for the new password, sets web UI and AP, reboots). USB access is treated like the display: physical access to the board.
 
 **I forgot the web password.** Factory reset (RESET 5×). A new password is generated and shown on the display.
 

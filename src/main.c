@@ -3,6 +3,7 @@
 
 #include "app/boot_guard.h"
 #include "app/config.h"
+#include "app/console.h"
 #include "app/status.h"
 #include "app/version.h"
 #include "crypto/hash.h"
@@ -46,7 +47,7 @@ static void log_startup(const app_config_t *cfg)
     }
     ESP_LOGI(TAG, "Peer      : none (link layer: stage 2)");
     ESP_LOGI(TAG, "Tunnel    : not implemented (stage 6)");
-    ESP_LOGI(TAG, "Web pass  : %s", cfg->web_pass_is_default ? "DEFAULT (shown on OLED)" : "set by user");
+    ESP_LOGI(TAG, "Web pass  : %s", cfg->web_pass_is_default ? "generated (shown on OLED; serial: 'pass show')" : "set by user");
     ESP_LOGI(TAG, "Heap      : free %lu, largest block %lu", (unsigned long)st.heap_free,
              (unsigned long)st.heap_largest);
 }
@@ -89,7 +90,9 @@ static void oled_render(const dev_status_t *st, const app_config_t *cfg, uint32_
     bool show_pass = cfg->default_pass[0] &&
                      (cfg->web_pass_is_default || strcmp(cfg->ap_pass, cfg->default_pass) == 0);
     if (show_pass) {
-        snprintf(line, sizeof(line), "Pass: %s", cfg->default_pass);
+        // Up to 21 characters fit one line; longer own passwords are shown truncated.
+        oled_text(6, 0, "Password:", 1);
+        snprintf(line, sizeof(line), "%.21s", cfg->default_pass);
         oled_text(7, 0, line, 1);
         oled_invert_row(7);
     } else {
@@ -163,6 +166,9 @@ void app_main(void)
         ESP_LOGE(TAG, "web UI failed to start");
     }
 
+    if (console_start() != ESP_OK) {
+        ESP_LOGE(TAG, "serial console failed to start");
+    }
     log_startup(&cfg);
     memset(&cfg, 0, sizeof(cfg));
 

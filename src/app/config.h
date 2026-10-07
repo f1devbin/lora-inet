@@ -18,7 +18,8 @@ typedef enum {
 #define CFG_SALT_LEN     16
 #define CFG_HASH_LEN     32
 #define CFG_NETKEY_LEN   32
-#define CFG_DEFPASS_LEN  10
+#define CFG_DEFPASS_LEN  32   // stored first-boot password (generated or LGW_DEFAULT_PASS)
+#define CFG_GENPASS_LEN  10   // length of a generated password
 #define CFG_FAV_MAX      16
 
 // Services carried over LoRa (bitmask)

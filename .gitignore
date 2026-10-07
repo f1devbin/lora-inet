@@ -19,6 +19,8 @@ backup/
 
 # Local, personal notes and configs (test bench, ports, addresses, credentials)
 LOCAL.md
+src/config_local.h
+platformio_override.ini
 *.local
 *.local.*
 .env

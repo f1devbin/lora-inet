@@ -54,6 +54,7 @@ Chosen to avoid typical home LANs (192.168.x.0/24), Docker, libvirt, k3s and CGN
 | `src/app/config.*` | persistent configuration (one NVS blob), device ID, web password (PBKDF2-HMAC-SHA256) |
 | `src/app/boot_guard.*` | factory reset by 5 quick power-on/EN resets (NVS counter) |
 | `src/app/status.*` | status snapshot and JSON |
+| `src/app/console.*` | serial console on UART0: `help`, `pass show`, `pass set`, `appass set`, `id`, `reboot` |
 | `src/hw/` | board pins, LED, battery ADC, SSD1306 driver, 6×8 font |
 | `src/radio/` | SX127x register driver, LoRa parameters/presets/airtime, radio control |
 | `src/net/` | address plan, Wi-Fi AP/STA manager |
@@ -88,6 +89,7 @@ PicoMQTT was evaluated and rejected: it is an Arduino library (needs the Arduino
 | `main` (app_main) | 1 | 6144 | exits after start-up |
 | `status` | 3 | 4096 | 1 Hz: status collect, OLED, LED, WebSocket broadcast |
 | `httpd` | 5 | 8192 | ESP-IDF HTTP server; PBKDF2 runs here |
+| `console` | 2 | 3584 | serial console (UART0 RX) |
 | ESP-IDF Wi-Fi / lwIP / esp_timer | system | — | |
 | `radio` *(planned)* | 10 | 4096 | owns SPI + DIO0 IRQ, TX/RX state machine |
 | `link` *(planned)* | 8 | 4096 | priority queues, ARQ, fragmentation, polling, relay |
@@ -112,7 +114,7 @@ Planned additions (estimates):
 ## Security model
 
 - Web UI: password (PBKDF2-HMAC-SHA256, 2048 iterations, random salt), session cookie (`HttpOnly`, `SameSite=Strict`), 5 failed logins → 30 s lockout. Plain HTTP on the local AP.
-- First boot: random 10-character password for the AP and the web UI, shown on the OLED until changed (physical access only), never printed to the serial log.
+- First boot: random 10-character password for the AP and the web UI, shown on the OLED until changed (physical access only). It is never printed in the boot log; the serial console prints it only on the explicit `pass show` command, and `pass set` / `appass set` (or `tools/set_password.py`) set new passwords over USB (USB access = physical access, needed for boards without a working display). The generated password is created once and survives reboots; an own fixed first-boot password can be set for private builds in git-ignored `src/config_local.h` / `platformio_override.ini`.
 - Network key (32 bytes): generated or entered in the UI; revealing it requires the password again; otherwise only a 4-byte SHA-256 fingerprint is shown.
 - LoRa: end-to-end AES-128-GCM between client and server (relays do not hold keys). See [PROTOCOL.md](PROTOCOL.md).
 - Secrets are stored in NVS without flash encryption.

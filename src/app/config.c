@@ -13,12 +13,17 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
+// Optional local build settings (git-ignored), see src/config_local.example.h
+#if __has_include("config_local.h")
+#include "config_local.h"
+#endif
+
 static const char *TAG = "config";
 
 #define CFG_NS        "cfg"
 #define CFG_KEY       "blob"
 #define CFG_MAGIC     0x4C474346u   // "LGCF"
-#define CFG_VERSION   1
+#define CFG_VERSION   2   // 2: default_pass up to 32 chars
 #define PBKDF2_ITERS  2048
 
 typedef struct {
@@ -69,7 +74,15 @@ static void set_defaults(app_config_t *c)
 
     // Called before Wi-Fi starts: enable the RF-noise entropy source explicitly.
     bootloader_random_enable();
-    random_string(c->default_pass, CFG_DEFPASS_LEN);
+#ifdef LGW_DEFAULT_PASS
+    // Own builds only: src/config_local.h or platformio_override.ini (both git-ignored).
+    _Static_assert(sizeof(LGW_DEFAULT_PASS) - 1 >= CFG_PASS_MIN &&
+                   sizeof(LGW_DEFAULT_PASS) - 1 <= CFG_DEFPASS_LEN,
+                   "LGW_DEFAULT_PASS must be 8..32 characters");
+    strlcpy(c->default_pass, LGW_DEFAULT_PASS, sizeof(c->default_pass));
+#else
+    random_string(c->default_pass, CFG_GENPASS_LEN);
+#endif
     esp_fill_random(c->web_salt, sizeof(c->web_salt));
     bootloader_random_disable();
 
