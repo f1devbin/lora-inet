@@ -66,9 +66,10 @@ Planned: `src/link/` (framing, priority queues, ARQ, polling, relay), `src/crypt
 
 | Side | Component | Notes |
 |------|-----------|-------|
-| SERVER | `esp-mqtt` (part of ESP-IDF) | client to the external broker; TLS optional |
-| CLIENT | `espressif/mosquitto` (ESP-IDF port of Mosquitto) | broker on the CLIENT AP. Published figures: ~60 KB flash, ~2 KB heap at start + ~4 KB per connected client, ≥ 5 KB task stack, one listener. Dual-licensed EPL-2.0 / EDL-1.0 (BSD-style). |
-| CLIENT | `esp-mqtt` loopback client | subscribes to whitelisted topics on the local broker and publishes received values; avoids patching the broker |
+| SERVER | `espressif/mqtt` 1.1.0 (esp-mqtt; moved out of ESP-IDF in 6.x) | client to the external broker; TLS optional |
+| CLIENT | `espressif/mosquitto` 2.0.20~9 (ESP-IDF port of Mosquitto) | broker on the CLIENT AP. `mosq_broker_config.handle_message_cb` delivers every published message to our code, so no loopback client is needed; `handle_connect_cb` allows username/password checks. Dual-licensed EPL-2.0 / EDL-1.0 (BSD-style). Needs `-Wno-error` for this component only (upstream redefines `_GNU_SOURCE`). |
+
+Feasibility test on ESP-IDF 6.1.0 (2026-10-07, see [MEASUREMENTS.md](MEASUREMENTS.md#2026-10-07--mosquitto-broker-on-esp-idf-610)): builds and runs, message callback works, broker ≈ 9 KB heap (incl. 6 KB task stack) plus ≈ 5 KB per connected local client.
 
 PicoMQTT was evaluated and rejected: it is an Arduino library (needs the Arduino core, this project is plain ESP-IDF) and supports QoS 0 only.
 
@@ -108,7 +109,7 @@ Planned additions (estimates):
 | Link: reassembly 2 × 1.5 KB per peer, TX window 8 × 255 B, priority queues 2 × 8 KB | ≈ 22 KB |
 | NAPT table ≈ 256 entries | ≈ 4 KB |
 | Data channel: topic table, last-value queue (bounded) | ≈ 4–8 KB |
-| Mosquitto broker: 2 KB + 4 KB × local MQTT clients (e.g. 4) + stack 5 KB | ≈ 23 KB |
+| Mosquitto broker: ≈ 9 KB running + ≈ 5 KB × local MQTT clients (e.g. 4) — measured | ≈ 29 KB |
 | Wi-Fi clients on the CLIENT AP (≈ 5 KB each, default max 4) | ≈ 20 KB |
 
 ## Security model

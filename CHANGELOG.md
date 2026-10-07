@@ -18,6 +18,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Serial console (`help`, `pass show`, `pass set`, `appass set`, `id`, `reboot`) and `tools/set_password.py`: show or set passwords over USB for boards with a broken display.
 - Optional own first-boot password for private builds (`LGW_DEFAULT_PASS` in git-ignored `src/config_local.h` or `platformio_override.ini`; template `src/config_local.example.h`).
 
+### Verified
+- `espressif/mosquitto` 2.0.20~9 builds and runs on ESP-IDF 6.1.0 with Wi-Fi AP+STA (heap figures in docs/MEASUREMENTS.md).
+
 ### Changed
 - ESP-IDF 6.1.0 pinned explicitly (`framework-espidf 4.60100.0`); config blob version 2 (stored first-boot password up to 32 characters) — existing config is reset to defaults once.
 - Tools: `tools/backup_flash.sh` (verified full-flash backup), `tools/flash.sh` (flash the build output with esptool), `tools/serial_log.py` (timed serial capture with reset).
