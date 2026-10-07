@@ -45,10 +45,14 @@ def main() -> int:
     ap.add_argument("--ap", action="store_true", help="also set the Wi-Fi AP password")
     ap.add_argument("--generate", action="store_true", help="generate a random password")
     ap.add_argument("--no-reboot", action="store_true", help="do not reboot after changing the AP password")
+    ap.add_argument("--stdin", action="store_true",
+                    help="read the password from stdin (non-interactive; keeps it out of argv)")
     args = ap.parse_args()
 
     if args.generate:
         password = "".join(secrets.choice(ALPHABET) for _ in range(14))
+    elif args.stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
     else:
         password = getpass.getpass("New password (8..63 chars): ")
         if password != getpass.getpass("Repeat: "):
