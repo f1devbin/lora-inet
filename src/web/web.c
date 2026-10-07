@@ -7,8 +7,11 @@
 #include <unistd.h>
 
 #include "app/config.h"
+#include "app/recovery.h"
+#include "app/safe_apply.h"
 #include "app/status.h"
 #include "cJSON.h"
+#include "crypto/hash.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -16,7 +19,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "crypto/hash.h"
+#include "net/net_plan.h"
 #include "net/wifi_mgr.h"
 #include "radio/radio_ctl.h"
 
@@ -32,6 +35,8 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 #define LOGIN_MAX_FAILS   5
 #define LOGIN_LOCKOUT_US  (30LL * 1000000)
 #define MAX_WS_CLIENTS    4
+#define STA_TEST_MS       15000
+#define PORTAL_URL        "http://" NET_MGMT_IP_STR "/"
 
 typedef struct {
     char    token[TOKEN_HEX_LEN + 1];
@@ -54,10 +59,10 @@ static void set_common_headers(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
 }
 
-static esp_err_t send_json(httpd_req_t *req, cJSON *obj)
+static esp_err_t send_json_typed(httpd_req_t *req, cJSON *obj, const char *type)
 {
     set_common_headers(req);
-    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_type(req, type);
     char *txt = cJSON_PrintUnformatted(obj);
     cJSON_Delete(obj);
     if (!txt) {
@@ -67,6 +72,11 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *obj)
     esp_err_t err = httpd_resp_sendstr(req, txt);
     cJSON_free(txt);
     return err;
+}
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *obj)
+{
+    return send_json_typed(req, obj, "application/json");
 }
 
 static esp_err_t send_error(httpd_req_t *req, const char *status, const char *msg)
@@ -83,6 +93,25 @@ static esp_err_t send_ok(httpd_req_t *req, bool reboot_required)
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddBoolToObject(o, "reboot_required", reboot_required);
     return send_json(req, o);
+}
+
+static esp_err_t redirect_to_portal(httpd_req_t *req)
+{
+    set_common_headers(req);
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", PORTAL_URL);
+    return httpd_resp_send(req, NULL, 0);
+}
+
+// Requests for other host names arrive here through the captive DNS.
+static bool is_foreign_host(httpd_req_t *req)
+{
+    char host[64];
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+        return false;
+    }
+    size_t n = strlen(NET_MGMT_IP_STR);
+    return !(strncmp(host, NET_MGMT_IP_STR, n) == 0 && (host[n] == '\0' || host[n] == ':'));
 }
 
 // Reads and parses a JSON body. On failure an error response is already sent.
@@ -147,6 +176,37 @@ static bool json_bool(const cJSON *j, const char *key, bool *out)
     return true;
 }
 
+static bool printable(const char *s)
+{
+    for (; *s; s++) {
+        if (*s < 0x20 || *s > 0x7E) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ct_equal(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    uint8_t diff = la != lb;
+    for (size_t i = 0; i < la && i < lb; i++) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+static bool password_ok(const char *pw)
+{
+    if (!pw) {
+        return false;
+    }
+    if (recovery_active() && ct_equal(pw, recovery_password())) {
+        return true;
+    }
+    return config_check_web_password(pw);
+}
+
 static void reboot_cb(void *arg)
 {
     esp_restart();
@@ -161,7 +221,7 @@ static void schedule_reboot(void)
             esp_restart();
         }
     }
-    esp_timer_start_once(t, 700 * 1000);   // let the HTTP response go out
+    esp_timer_start_once(t, 1000 * 1000);   // let the HTTP response go out
 }
 
 static void key_fingerprint(const uint8_t *key, size_t len, char out[9])
@@ -169,6 +229,34 @@ static void key_fingerprint(const uint8_t *key, size_t len, char out[9])
     uint8_t h[CRYPTO_SHA256_LEN] = { 0 };
     crypto_sha256(key, len, h);
     snprintf(out, 9, "%02X%02X%02X%02X", h[0], h[1], h[2], h[3]);
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_key_hex(const char *hex, uint8_t out[CFG_NETKEY_LEN])
+{
+    if (!hex || strlen(hex) != CFG_NETKEY_LEN * 2) {
+        return false;
+    }
+    for (int i = 0; i < CFG_NETKEY_LEN; i++) {
+        int hi = hex_nibble(hex[2 * i]), lo = hex_nibble(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        out[i] = (uint8_t)(hi << 4 | lo);
+    }
+    return true;
+}
+
+static const char *role_name(uint8_t r)
+{
+    return r == ROLE_SERVER ? "SERVER" : "CLIENT";
 }
 
 // ---------------------------------------------------------------- sessions
@@ -240,14 +328,43 @@ void web_logout_all(void)
         }                                                                   \
     } while (0)
 
-// ---------------------------------------------------------------- handlers
+// ---------------------------------------------------------------- captive portal
 
 static esp_err_t h_index(httpd_req_t *req)
 {
+    if (is_foreign_host(req)) {
+        return redirect_to_portal(req);
+    }
     set_common_headers(req);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1);
 }
+
+// OS connectivity probes (Android, Apple, Windows, NetworkManager). The management AP has no
+// Internet, so every probe is answered with a redirect: the OS shows "sign in to network".
+static esp_err_t h_probe(httpd_req_t *req)
+{
+    return redirect_to_portal(req);
+}
+
+// RFC 8908 Captive Portal API, announced via DHCP option 114 (RFC 8910).
+static esp_err_t h_portal_api(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "captive", true);
+    cJSON_AddStringToObject(o, "user-portal-url", PORTAL_URL);
+    return send_json_typed(req, o, "application/captive+json");
+}
+
+static esp_err_t h_not_found(httpd_req_t *req, httpd_err_code_t err)
+{
+    if (strncmp(req->uri, "/api/", 5) == 0 && !is_foreign_host(req)) {
+        return send_error(req, "404 Not Found", "unknown API endpoint");
+    }
+    return redirect_to_portal(req);
+}
+
+// ---------------------------------------------------------------- session handlers
 
 static esp_err_t h_login(httpd_req_t *req)
 {
@@ -259,8 +376,7 @@ static esp_err_t h_login(httpd_req_t *req)
     if (!j) {
         return ESP_OK;
     }
-    const char *pw = json_str(j, "password");
-    bool ok = pw && config_check_web_password(pw);
+    bool ok = password_ok(json_str(j, "password"));
     cJSON_Delete(j);
     if (!ok) {
         if (++s_login_fails >= LOGIN_MAX_FAILS) {
@@ -311,7 +427,10 @@ static esp_err_t h_config_get(httpd_req_t *req)
     config_get(&c);
 
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "role", c.role == ROLE_SERVER ? "SERVER" : "CLIENT");
+    cJSON_AddStringToObject(o, "role", role_name(c.role));
+    cJSON_AddStringToObject(o, "name", c.name);
+    cJSON_AddBoolToObject(o, "setup_done", c.setup_done);
+    cJSON_AddStringToObject(o, "mgmt_url", PORTAL_URL);
 
     cJSON *w = cJSON_AddObjectToObject(o, "wifi");
     cJSON_AddStringToObject(w, "sta_ssid", c.sta_ssid);
@@ -320,6 +439,7 @@ static esp_err_t h_config_get(httpd_req_t *req)
     cJSON_AddBoolToObject(w, "ap_pass_default", c.default_pass[0] && strcmp(c.ap_pass, c.default_pass) == 0);
     cJSON_AddNumberToObject(w, "ap_channel", c.ap_channel);
     cJSON_AddNumberToObject(w, "ap_max_conn", c.ap_max_conn);
+    cJSON_AddBoolToObject(w, "ap_mgmt_off", c.ap_mgmt_off);
 
     cJSON *l = cJSON_AddObjectToObject(o, "lora");
     cJSON_AddStringToObject(l, "profile", lora_profile_name(c.lora_profile));
@@ -345,7 +465,299 @@ static esp_err_t h_config_get(httpd_req_t *req)
     return send_json(req, o);
 }
 
-static esp_err_t h_config_wifi(httpd_req_t *req)
+// ---------------------------------------------------------------- safe apply
+
+typedef struct {
+    cJSON *changes;     // [{key, from, to}]
+    bool   reboot;      // role / AP / management changes need a reboot
+    bool   radio;       // radio parameters changed (applied live)
+    bool   ap_pass_changed;
+} change_set_t;
+
+static void add_change(change_set_t *cs, const char *key, const char *from, const char *to)
+{
+    cJSON *c = cJSON_CreateObject();
+    cJSON_AddStringToObject(c, "key", key);
+    cJSON_AddStringToObject(c, "from", from);
+    cJSON_AddStringToObject(c, "to", to);
+    cJSON_AddItemToArray(cs->changes, c);
+}
+
+static void lora_desc(const app_config_t *c, char *out, size_t n)
+{
+    snprintf(out, n, "%s %.3f MHz SF%u BW%lu CR4/%u %d dBm%s, duty %s", lora_profile_name(c->lora_profile),
+             c->lora.freq_hz / 1e6, c->lora.sf, (unsigned long)(lora_bw_hz(c->lora.bw) / 1000), c->lora.cr,
+             c->lora.power_dbm, c->lora.high_power ? " HIGH" : "",
+             c->duty_limit == DUTY_LIMIT_10 ? "10%" : c->duty_limit == DUTY_LIMIT_1 ? "1%" : "off");
+}
+
+// Builds the candidate config from a request. Only keys present in the body change.
+// Returns NULL on success, else a reason.
+static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_config_t *cand, change_set_t *cs)
+{
+    *cand = *cur;
+    double v;
+    bool b;
+
+    const char *role = json_str(j, "role");
+    if (role) {
+        if (strcmp(role, "SERVER") == 0) {
+            cand->role = ROLE_SERVER;
+        } else if (strcmp(role, "CLIENT") == 0) {
+            cand->role = ROLE_CLIENT;
+        } else {
+            return "role must be SERVER or CLIENT";
+        }
+    }
+    const char *name = json_str(j, "name");
+    if (name) {
+        if (strlen(name) < 1 || strlen(name) > CFG_NAME_MAX || !printable(name)) {
+            return "name must be 1..16 printable characters";
+        }
+        strlcpy(cand->name, name, sizeof(cand->name));
+    }
+    const char *ap_ssid = json_str(j, "ap_ssid");
+    if (ap_ssid) {
+        if (strlen(ap_ssid) < 1 || strlen(ap_ssid) > CFG_SSID_MAX || !printable(ap_ssid)) {
+            return "AP SSID must be 1..32 printable characters";
+        }
+        strlcpy(cand->ap_ssid, ap_ssid, sizeof(cand->ap_ssid));
+    }
+    const char *ap_pass = json_str(j, "ap_pass");
+    if (ap_pass && ap_pass[0]) {
+        if (strlen(ap_pass) < CFG_PASS_MIN || strlen(ap_pass) > 63 || !printable(ap_pass)) {
+            return "AP password must be 8..63 printable characters";
+        }
+        strlcpy(cand->ap_pass, ap_pass, sizeof(cand->ap_pass));
+    }
+    if (json_num(j, "ap_channel", &v)) {
+        if (v < 1 || v > 13) {
+            return "AP channel must be 1..13";
+        }
+        cand->ap_channel = (uint8_t)v;
+    }
+    if (json_num(j, "ap_max_conn", &v)) {
+        if (v < 1 || v > 8) {
+            return "AP max clients must be 1..8";
+        }
+        cand->ap_max_conn = (uint8_t)v;
+    }
+    if (json_bool(j, "ap_mgmt_off", &b)) {
+        cand->ap_mgmt_off = b;
+    }
+    if (cand->ap_mgmt_off && (cand->role != ROLE_SERVER || !cand->sta_ssid[0])) {
+        return "the management AP can only be turned off on a SERVER with a configured router uplink";
+    }
+
+    const cJSON *l = cJSON_GetObjectItemCaseSensitive(j, "lora");
+    if (cJSON_IsObject(l)) {
+        lora_params_t p = cand->lora;
+        const char *prof = json_str(l, "profile");
+        int profile = prof ? lora_profile_from_name(prof) : cand->lora_profile;
+        if (profile < 0) {
+            return "unknown profile";
+        }
+        if (json_num(l, "freq_hz", &v)) {
+            p.freq_hz = (uint32_t)v;
+        }
+        if (profile == LORA_PROFILE_CUSTOM) {
+            if (json_num(l, "sf", &v)) {
+                p.sf = (uint8_t)v;
+            }
+            if (json_num(l, "bw_hz", &v)) {
+                int bw = lora_bw_from_hz((uint32_t)v);
+                if (bw < 0) {
+                    return "unsupported bandwidth";
+                }
+                p.bw = (uint8_t)bw;
+            }
+            if (json_num(l, "cr", &v)) {
+                p.cr = (uint8_t)v;
+            }
+            if (json_num(l, "preamble", &v)) {
+                p.preamble = (uint16_t)v;
+            }
+        }
+        if (json_num(l, "sync_word", &v)) {
+            if (v < 0 || v > 255) {
+                return "sync word must be 0..255";
+            }
+            p.sync_word = (uint8_t)v;
+        }
+        if (json_bool(l, "high_power", &b)) {
+            p.high_power = b;
+        }
+        if (json_num(l, "power_dbm", &v)) {
+            p.power_dbm = (int8_t)v;
+        }
+        if (p.high_power) {
+            p.power_dbm = LORA_POWER_HIGH_DBM;
+        } else if (p.power_dbm > LORA_POWER_MAX_DBM) {
+            p.power_dbm = LORA_POWER_MAX_DBM;
+        }
+        if (json_num(l, "duty_limit", &v)) {
+            if (v < DUTY_LIMIT_OFF || v > DUTY_LIMIT_1) {
+                return "duty_limit must be 0 (off), 1 (10%) or 2 (1%)";
+            }
+            cand->duty_limit = (uint8_t)v;
+        }
+        lora_profile_apply((lora_profile_t)profile, &p);
+        const char *err = lora_params_validate(&p);
+        if (err) {
+            return err;
+        }
+        cand->lora_profile = (uint8_t)profile;
+        cand->lora = p;
+    }
+
+    // Change list for the summary page (secrets are never echoed).
+    char a[96], z[96];
+    if (cand->role != cur->role) {
+        add_change(cs, "role", role_name(cur->role), role_name(cand->role));
+        cs->reboot = true;
+    }
+    if (strcmp(cand->name, cur->name) != 0) {
+        add_change(cs, "name", cur->name, cand->name);
+    }
+    if (strcmp(cand->ap_ssid, cur->ap_ssid) != 0) {
+        add_change(cs, "ap_ssid", cur->ap_ssid, cand->ap_ssid);
+        cs->reboot = true;
+    }
+    if (strcmp(cand->ap_pass, cur->ap_pass) != 0) {
+        add_change(cs, "ap_pass", "********", "******** (new)");
+        cs->reboot = true;
+        cs->ap_pass_changed = true;
+    }
+    if (cand->ap_channel != cur->ap_channel) {
+        snprintf(a, sizeof(a), "%u", cur->ap_channel);
+        snprintf(z, sizeof(z), "%u", cand->ap_channel);
+        add_change(cs, "ap_channel", a, z);
+        cs->reboot = true;
+    }
+    if (cand->ap_max_conn != cur->ap_max_conn) {
+        snprintf(a, sizeof(a), "%u", cur->ap_max_conn);
+        snprintf(z, sizeof(z), "%u", cand->ap_max_conn);
+        add_change(cs, "ap_max_conn", a, z);
+        cs->reboot = true;
+    }
+    if (cand->ap_mgmt_off != cur->ap_mgmt_off) {
+        add_change(cs, "ap_mgmt", cur->ap_mgmt_off ? "off" : "on", cand->ap_mgmt_off ? "off" : "on");
+        cs->reboot = true;
+    }
+    if (memcmp(&cand->lora, &cur->lora, sizeof(cand->lora)) != 0 || cand->lora_profile != cur->lora_profile ||
+        cand->duty_limit != cur->duty_limit) {
+        lora_desc(cur, a, sizeof(a));
+        lora_desc(cand, z, sizeof(z));
+        add_change(cs, "lora", a, z);
+        cs->radio = true;
+    }
+    return NULL;
+}
+
+static void add_after(cJSON *o, const app_config_t *cand, const change_set_t *cs)
+{
+    cJSON *after = cJSON_AddObjectToObject(o, "after");
+    cJSON_AddStringToObject(after, "ssid", cand->ap_ssid);
+    cJSON_AddStringToObject(after, "url", PORTAL_URL);
+    cJSON_AddBoolToObject(after, "ap_pass_changed", cs->ap_pass_changed);
+    cJSON_AddBoolToObject(after, "ap_on", !cand->ap_mgmt_off);
+    cJSON_AddStringToObject(after, "role", role_name(cand->role));
+}
+
+static uint32_t req_timeout(const cJSON *j)
+{
+    double v;
+    if (json_num(j, "timeout_s", &v) && v >= SAFE_APPLY_MIN_S && v <= SAFE_APPLY_MAX_S) {
+        return (uint32_t)v;
+    }
+    return SAFE_APPLY_DEFAULT_S;
+}
+
+static esp_err_t apply_common(httpd_req_t *req, bool commit)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    app_config_t cur, cand;
+    config_get(&cur);
+    change_set_t cs = { .changes = cJSON_CreateArray() };
+    const char *err = build_candidate(j, &cur, &cand, &cs);
+    uint32_t timeout_s = req_timeout(j);
+    cJSON_Delete(j);
+
+    esp_err_t res;
+    if (err) {
+        cJSON_Delete(cs.changes);
+        res = send_error(req, "400 Bad Request", err);
+    } else if (cJSON_GetArraySize(cs.changes) == 0) {
+        cJSON_Delete(cs.changes);
+        res = send_error(req, "400 Bad Request", "nothing to change");
+    } else if (!commit) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddItemToObject(o, "changes", cs.changes);
+        cJSON_AddBoolToObject(o, "reboot", cs.reboot);
+        cJSON_AddNumberToObject(o, "timeout_s", timeout_s);
+        add_after(o, &cand, &cs);
+        res = send_json(req, o);
+    } else if (safe_apply_begin(&cand, timeout_s) != ESP_OK) {
+        cJSON_Delete(cs.changes);
+        res = send_error(req, "500 Internal Server Error", "saving failed");
+    } else {
+        if (!cs.reboot && cs.radio) {
+            radio_ctl_apply(&cand);
+        }
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddBoolToObject(o, "ok", true);
+        cJSON_AddItemToObject(o, "changes", cs.changes);
+        cJSON_AddBoolToObject(o, "reboot", cs.reboot);
+        cJSON_AddNumberToObject(o, "timeout_s", timeout_s);
+        add_after(o, &cand, &cs);
+        res = send_json(req, o);
+        if (cs.reboot) {
+            schedule_reboot();
+        }
+    }
+    memset(&cur, 0, sizeof(cur));
+    memset(&cand, 0, sizeof(cand));
+    return res;
+}
+
+static esp_err_t h_apply_preview(httpd_req_t *req)
+{
+    return apply_common(req, false);
+}
+
+static esp_err_t h_apply(httpd_req_t *req)
+{
+    return apply_common(req, true);
+}
+
+static esp_err_t h_apply_confirm(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    if (safe_apply_confirm() != ESP_OK) {
+        return send_error(req, "409 Conflict", "nothing to confirm");
+    }
+    return send_ok(req, false);
+}
+
+static esp_err_t h_apply_rollback(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    if (!safe_apply_has_lkg()) {
+        return send_error(req, "404 Not Found", "no previous settings stored");
+    }
+    esp_err_t r = send_ok(req, true);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    safe_apply_rollback("requested from the web UI");
+    return r;
+}
+
+// ---------------------------------------------------------------- Wi-Fi uplink (verified)
+
+static esp_err_t h_uplink(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
     cJSON *j = read_json(req);
@@ -354,168 +766,171 @@ static esp_err_t h_config_wifi(httpd_req_t *req)
     }
     app_config_t c;
     config_get(&c);
-    const char *err = NULL;
+    const char *ssid = json_str(j, "ssid");
+    const char *pass = json_str(j, "pass");          // absent = keep the stored one
+    bool clear = false;
+    json_bool(j, "clear", &clear);
+    esp_err_t res;
 
-    const char *role = json_str(j, "role");
-    const char *sta_ssid = json_str(j, "sta_ssid");
-    const char *sta_pass = json_str(j, "sta_pass");     // absent = unchanged
-    const char *ap_ssid = json_str(j, "ap_ssid");
-    const char *ap_pass = json_str(j, "ap_pass");       // absent = unchanged
-    double ch = c.ap_channel, maxc = c.ap_max_conn;
-    json_num(j, "ap_channel", &ch);
-    json_num(j, "ap_max_conn", &maxc);
-
-    if (role) {
-        if (strcmp(role, "SERVER") == 0) {
-            c.role = ROLE_SERVER;
-        } else if (strcmp(role, "CLIENT") == 0) {
-            c.role = ROLE_CLIENT;
+    if (clear) {
+        c.sta_ssid[0] = c.sta_pass[0] = '\0';
+        c.ap_mgmt_off = false;
+        res = config_update(&c) == ESP_OK ? send_ok(req, true)
+                                          : send_error(req, "500 Internal Server Error", "saving failed");
+    } else if (!ssid || strlen(ssid) < 1 || strlen(ssid) > CFG_SSID_MAX) {
+        res = send_error(req, "400 Bad Request", "SSID must be 1..32 characters");
+    } else if (pass && pass[0] && (strlen(pass) < CFG_PASS_MIN || strlen(pass) > CFG_PASS_MAX)) {
+        res = send_error(req, "400 Bad Request", "password must be empty (open network) or 8..64 characters");
+    } else {
+        char use_pass[CFG_PASS_MAX + 1];
+        strlcpy(use_pass, pass ? pass : (strcmp(ssid, c.sta_ssid) == 0 ? c.sta_pass : ""), sizeof(use_pass));
+        uint8_t reason = 0;
+        sta_test_result_t t = wifi_mgr_test_sta(ssid, use_pass, STA_TEST_MS, &reason);
+        if (t != STA_TEST_OK) {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "not saved: %s (reason %u)", wifi_mgr_test_result_name(t), reason);
+            res = send_error(req, "422 Unprocessable Entity", msg);
         } else {
-            err = "role must be SERVER or CLIENT";
+            strlcpy(c.sta_ssid, ssid, sizeof(c.sta_ssid));
+            strlcpy(c.sta_pass, use_pass, sizeof(c.sta_pass));
+            res = config_update(&c) == ESP_OK ? send_ok(req, c.role == ROLE_SERVER)
+                                              : send_error(req, "500 Internal Server Error", "saving failed");
+            if (c.role == ROLE_SERVER) {
+                schedule_reboot();   // reconnect with the verified credentials
+            }
         }
-    }
-    if (!err && sta_ssid) {
-        if (strlen(sta_ssid) > CFG_SSID_MAX) {
-            err = "uplink SSID too long";
-        } else {
-            strlcpy(c.sta_ssid, sta_ssid, sizeof(c.sta_ssid));
-        }
-    }
-    if (!err && sta_pass) {
-        size_t n = strlen(sta_pass);
-        if (n != 0 && (n < CFG_PASS_MIN || n > CFG_PASS_MAX)) {
-            err = "uplink password must be empty (open network) or 8..64 chars";
-        } else {
-            strlcpy(c.sta_pass, sta_pass, sizeof(c.sta_pass));
-        }
-    }
-    if (!err && ap_ssid) {
-        size_t n = strlen(ap_ssid);
-        if (n < 1 || n > CFG_SSID_MAX) {
-            err = "AP SSID must be 1..32 chars";
-        } else {
-            strlcpy(c.ap_ssid, ap_ssid, sizeof(c.ap_ssid));
-        }
-    }
-    if (!err && ap_pass) {
-        size_t n = strlen(ap_pass);
-        if (n < CFG_PASS_MIN || n > 63) {
-            err = "AP password must be 8..63 chars";
-        } else {
-            strlcpy(c.ap_pass, ap_pass, sizeof(c.ap_pass));
-        }
-    }
-    if (!err && (ch < 1 || ch > 13)) {
-        err = "AP channel must be 1..13";
-    }
-    if (!err && (maxc < 1 || maxc > 8)) {
-        err = "AP max clients must be 1..8";
+        memset(use_pass, 0, sizeof(use_pass));
     }
     cJSON_Delete(j);
+    memset(&c, 0, sizeof(c));
+    return res;
+}
 
+static esp_err_t h_scan(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    enum { MAX_AP = 20 };
+    wifi_scan_entry_t *list = calloc(MAX_AP, sizeof(*list));
+    if (!list) {
+        return send_error(req, "500 Internal Server Error", "no memory");
+    }
+    uint16_t n = 0;
+    esp_err_t err = wifi_mgr_scan(list, MAX_AP, &n);
+    if (err != ESP_OK) {
+        free(list);
+        return send_error(req, "500 Internal Server Error", esp_err_to_name(err));
+    }
+    cJSON *arr = cJSON_CreateArray();
+    for (uint16_t i = 0; i < n; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "ssid", list[i].ssid);
+        cJSON_AddNumberToObject(e, "rssi", list[i].rssi);
+        cJSON_AddNumberToObject(e, "channel", list[i].channel);
+        cJSON_AddBoolToObject(e, "secure", list[i].secure);
+        cJSON_AddItemToArray(arr, e);
+    }
+    free(list);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddItemToObject(o, "networks", arr);
+    return send_json(req, o);
+}
+
+// ---------------------------------------------------------------- first-run setup
+
+static esp_err_t h_setup(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    app_config_t cur, cand;
+    config_get(&cur);
+    bool skip = false;
+    json_bool(j, "skip", &skip);
     esp_err_t res;
+
+    if (skip) {
+        cur.setup_done = true;
+        res = config_update(&cur) == ESP_OK ? send_ok(req, false)
+                                            : send_error(req, "500 Internal Server Error", "saving failed");
+        cJSON_Delete(j);
+        memset(&cur, 0, sizeof(cur));
+        return res;
+    }
+
+    change_set_t cs = { .changes = cJSON_CreateArray() };
+    const char *err = build_candidate(j, &cur, &cand, &cs);
+    const char *web_pass = json_str(j, "web_pass");
+    if (!err && (!web_pass || strlen(web_pass) < CFG_PASS_MIN || strlen(web_pass) > CFG_PASS_MAX)) {
+        err = "web password must be 8..64 characters";
+    }
+    if (!err && strlen(cand.ap_pass) < CFG_PASS_MIN) {
+        err = "AP password must be 8..63 characters";
+    }
+    // Network key: generate or paste.
+    bool gen = false;
+    const cJSON *nk = cJSON_GetObjectItemCaseSensitive(j, "net_key");
+    if (!err && cJSON_IsObject(nk)) {
+        json_bool(nk, "generate", &gen);
+        const char *hex = json_str(nk, "hex");
+        if (gen) {
+            esp_fill_random(cand.net_key, sizeof(cand.net_key));
+            cand.net_key_set = true;
+        } else if (hex && hex[0]) {
+            if (!parse_key_hex(hex, cand.net_key)) {
+                err = "network key must be 64 hex characters";
+            } else {
+                cand.net_key_set = true;
+            }
+        }
+    }
+    // Router uplink (SERVER): verified before anything is saved.
+    const cJSON *up = cJSON_GetObjectItemCaseSensitive(j, "uplink");
+    if (!err && cJSON_IsObject(up)) {
+        const char *ssid = json_str(up, "ssid");
+        const char *pass = json_str(up, "pass");
+        if (ssid && ssid[0]) {
+            uint8_t reason = 0;
+            sta_test_result_t t = wifi_mgr_test_sta(ssid, pass ? pass : "", STA_TEST_MS, &reason);
+            if (t != STA_TEST_OK) {
+                static char msg[80];
+                snprintf(msg, sizeof(msg), "router: %s (reason %u) — nothing was saved",
+                         wifi_mgr_test_result_name(t), reason);
+                err = msg;
+            } else {
+                strlcpy(cand.sta_ssid, ssid, sizeof(cand.sta_ssid));
+                strlcpy(cand.sta_pass, pass ? pass : "", sizeof(cand.sta_pass));
+            }
+        }
+    }
+    uint32_t timeout_s = req_timeout(j);
+
     if (err) {
         res = send_error(req, "400 Bad Request", err);
     } else {
-        c.ap_channel = (uint8_t)ch;
-        c.ap_max_conn = (uint8_t)maxc;
-        res = config_update(&c) == ESP_OK ? send_ok(req, true)
-                                          : send_error(req, "500 Internal Server Error", "save failed");
-    }
-    memset(&c, 0, sizeof(c));
-    return res;
-}
-
-static esp_err_t h_config_lora(httpd_req_t *req)
-{
-    REQUIRE_AUTH(req);
-    cJSON *j = read_json(req);
-    if (!j) {
-        return ESP_OK;
-    }
-    app_config_t c;
-    config_get(&c);
-    lora_params_t p = c.lora;
-    const char *err = NULL;
-
-    const char *prof = json_str(j, "profile");
-    int profile = prof ? lora_profile_from_name(prof) : c.lora_profile;
-    double v;
-    bool hp = p.high_power;
-
-    if (profile < 0) {
-        err = "unknown profile";
-    }
-    if (!err && json_num(j, "freq_hz", &v)) {
-        p.freq_hz = (uint32_t)v;
-    }
-    if (!err && profile == LORA_PROFILE_CUSTOM) {
-        if (json_num(j, "sf", &v)) {
-            p.sf = (uint8_t)v;
-        }
-        if (json_num(j, "bw_hz", &v)) {
-            int bw = lora_bw_from_hz((uint32_t)v);
-            if (bw < 0) {
-                err = "unsupported bandwidth";
-            } else {
-                p.bw = (uint8_t)bw;
-            }
-        }
-        if (json_num(j, "cr", &v)) {
-            p.cr = (uint8_t)v;
-        }
-        if (json_num(j, "preamble", &v)) {
-            p.preamble = (uint16_t)v;
-        }
-    }
-    if (!err && json_num(j, "sync_word", &v)) {
-        if (v < 0 || v > 255) {
-            err = "sync word must be 0..255";
+        config_hash_web_password(&cand, web_pass);
+        cand.setup_done = true;
+        if (safe_apply_begin(&cand, timeout_s) != ESP_OK) {
+            res = send_error(req, "500 Internal Server Error", "saving failed");
         } else {
-            p.sync_word = (uint8_t)v;
+            web_logout_all();
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddBoolToObject(o, "ok", true);
+            cJSON_AddNumberToObject(o, "timeout_s", timeout_s);
+            add_after(o, &cand, &cs);
+            res = send_json(req, o);
+            schedule_reboot();
         }
     }
-    json_bool(j, "high_power", &hp);
-    p.high_power = hp;
-    if (!err && json_num(j, "power_dbm", &v)) {
-        p.power_dbm = (int8_t)v;
-    }
-    if (p.high_power) {
-        p.power_dbm = LORA_POWER_HIGH_DBM;
-    } else if (p.power_dbm > LORA_POWER_MAX_DBM) {
-        p.power_dbm = LORA_POWER_MAX_DBM;   // leaving high power mode
-    }
-    if (!err && json_num(j, "duty_limit", &v)) {
-        if (v < DUTY_LIMIT_OFF || v > DUTY_LIMIT_1) {
-            err = "duty_limit must be 0 (off), 1 (10%) or 2 (1%)";
-        } else {
-            c.duty_limit = (uint8_t)v;
-        }
-    }
+    cJSON_Delete(cs.changes);
     cJSON_Delete(j);
-
-    if (!err) {
-        lora_profile_apply((lora_profile_t)profile, &p);
-        err = lora_params_validate(&p);
-    }
-    if (err) {
-        memset(&c, 0, sizeof(c));
-        return send_error(req, "400 Bad Request", err);
-    }
-
-    c.lora_profile = (uint8_t)profile;
-    c.lora = p;
-    esp_err_t res;
-    if (config_update(&c) != ESP_OK) {
-        res = send_error(req, "500 Internal Server Error", "save failed");
-    } else if (radio_ctl_apply(&c) != ESP_OK) {
-        res = send_error(req, "500 Internal Server Error", "saved, but radio rejected the settings");
-    } else {
-        res = send_ok(req, false);
-    }
-    memset(&c, 0, sizeof(c));
+    memset(&cur, 0, sizeof(cur));
+    memset(&cand, 0, sizeof(cand));
     return res;
 }
+
+// ---------------------------------------------------------------- security
 
 static esp_err_t h_password(httpd_req_t *req)
 {
@@ -527,10 +942,10 @@ static esp_err_t h_password(httpd_req_t *req)
     const char *cur = json_str(j, "current");
     const char *nw = json_str(j, "new");
     esp_err_t res;
-    if (!cur || !config_check_web_password(cur)) {
+    if (!password_ok(cur)) {
         res = send_error(req, "403 Forbidden", "current password is wrong");
-    } else if (!nw || strlen(nw) < CFG_PASS_MIN || strlen(nw) > CFG_PASS_MAX) {
-        res = send_error(req, "400 Bad Request", "new password must be 8..64 chars");
+    } else if (!nw || strlen(nw) < CFG_PASS_MIN || strlen(nw) > CFG_PASS_MAX || !printable(nw)) {
+        res = send_error(req, "400 Bad Request", "new password must be 8..64 printable characters");
     } else if (config_set_web_password(nw) != ESP_OK) {
         res = send_error(req, "500 Internal Server Error", "save failed");
     } else {
@@ -539,14 +954,6 @@ static esp_err_t h_password(httpd_req_t *req)
     }
     cJSON_Delete(j);
     return res;
-}
-
-static int hex_nibble(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
 }
 
 static esp_err_t h_netkey(httpd_req_t *req)
@@ -566,18 +973,9 @@ static esp_err_t h_netkey(httpd_req_t *req)
         esp_fill_random(c.net_key, sizeof(c.net_key));
         c.net_key_set = true;
     } else if (key_hex) {
-        if (strlen(key_hex) != CFG_NETKEY_LEN * 2) {
+        if (!parse_key_hex(key_hex, c.net_key)) {
             err = "key must be 64 hex characters";
-        }
-        for (int i = 0; !err && i < CFG_NETKEY_LEN; i++) {
-            int hi = hex_nibble(key_hex[2 * i]), lo = hex_nibble(key_hex[2 * i + 1]);
-            if (hi < 0 || lo < 0) {
-                err = "key must be 64 hex characters";
-            } else {
-                c.net_key[i] = (uint8_t)(hi << 4 | lo);
-            }
-        }
-        if (!err) {
+        } else {
             c.net_key_set = true;
         }
     } else {
@@ -610,8 +1008,7 @@ static esp_err_t h_netkey_show(httpd_req_t *req)
     if (!j) {
         return ESP_OK;
     }
-    const char *pw = json_str(j, "password");
-    bool ok = pw && config_check_web_password(pw);
+    bool ok = password_ok(json_str(j, "password"));
     cJSON_Delete(j);
     if (!ok) {
         return send_error(req, "403 Forbidden", "wrong password");
@@ -633,38 +1030,7 @@ static esp_err_t h_netkey_show(httpd_req_t *req)
     return send_json(req, o);
 }
 
-static esp_err_t h_scan(httpd_req_t *req)
-{
-    REQUIRE_AUTH(req);
-    enum { MAX_AP = 20 };
-    wifi_scan_entry_t *list = calloc(MAX_AP, sizeof(*list));
-    if (!list) {
-        return send_error(req, "500 Internal Server Error", "no memory");
-    }
-    uint16_t n = 0;
-    esp_err_t err = wifi_mgr_scan(list, MAX_AP, &n);
-    if (err == ESP_ERR_NOT_SUPPORTED) {
-        free(list);
-        return send_error(req, "409 Conflict", "scan is available in SERVER role only");
-    }
-    if (err != ESP_OK) {
-        free(list);
-        return send_error(req, "500 Internal Server Error", esp_err_to_name(err));
-    }
-    cJSON *arr = cJSON_CreateArray();
-    for (uint16_t i = 0; i < n; i++) {
-        cJSON *e = cJSON_CreateObject();
-        cJSON_AddStringToObject(e, "ssid", list[i].ssid);
-        cJSON_AddNumberToObject(e, "rssi", list[i].rssi);
-        cJSON_AddNumberToObject(e, "channel", list[i].channel);
-        cJSON_AddBoolToObject(e, "secure", list[i].secure);
-        cJSON_AddItemToArray(arr, e);
-    }
-    free(list);
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddItemToObject(o, "networks", arr);
-    return send_json(req, o);
-}
+// ---------------------------------------------------------------- system
 
 static esp_err_t h_reboot(httpd_req_t *req)
 {
@@ -809,9 +1175,11 @@ esp_err_t web_start(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;           // PBKDF2 + cJSON
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 40;
     cfg.lru_purge_enable = true;
     cfg.close_fn = on_sock_close;
+    cfg.recv_wait_timeout = 10;
+    cfg.send_wait_timeout = 10;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
     if (err != ESP_OK) {
@@ -824,15 +1192,31 @@ esp_err_t web_start(void)
         { .uri = "/api/logout",               .method = HTTP_POST, .handler = h_logout },
         { .uri = "/api/status",               .method = HTTP_GET,  .handler = h_status },
         { .uri = "/api/config",               .method = HTTP_GET,  .handler = h_config_get },
-        { .uri = "/api/config/wifi",          .method = HTTP_POST, .handler = h_config_wifi },
-        { .uri = "/api/config/lora",          .method = HTTP_POST, .handler = h_config_lora },
+        { .uri = "/api/apply/preview",        .method = HTTP_POST, .handler = h_apply_preview },
+        { .uri = "/api/apply",                .method = HTTP_POST, .handler = h_apply },
+        { .uri = "/api/apply/confirm",        .method = HTTP_POST, .handler = h_apply_confirm },
+        { .uri = "/api/apply/rollback",       .method = HTTP_POST, .handler = h_apply_rollback },
+        { .uri = "/api/wifi/uplink",          .method = HTTP_POST, .handler = h_uplink },
+        { .uri = "/api/wifi/scan",            .method = HTTP_GET,  .handler = h_scan },
+        { .uri = "/api/setup",                .method = HTTP_POST, .handler = h_setup },
         { .uri = "/api/security/password",    .method = HTTP_POST, .handler = h_password },
         { .uri = "/api/security/netkey",      .method = HTTP_POST, .handler = h_netkey },
         { .uri = "/api/security/netkey/show", .method = HTTP_POST, .handler = h_netkey_show },
-        { .uri = "/api/wifi/scan",            .method = HTTP_GET,  .handler = h_scan },
         { .uri = "/api/system/reboot",        .method = HTTP_POST, .handler = h_reboot },
         { .uri = "/api/system/factory-reset", .method = HTTP_POST, .handler = h_factory_reset },
         { .uri = "/ws",                       .method = HTTP_GET,  .handler = h_ws, .is_websocket = true },
+        // Captive portal
+        { .uri = "/captive-portal/api",       .method = HTTP_GET,  .handler = h_portal_api },
+        { .uri = "/generate_204",             .method = HTTP_GET,  .handler = h_probe },   // Android
+        { .uri = "/gen_204",                  .method = HTTP_GET,  .handler = h_probe },   // Android
+        { .uri = "/hotspot-detect.html",      .method = HTTP_GET,  .handler = h_probe },   // Apple
+        { .uri = "/library/test/success.html",.method = HTTP_GET,  .handler = h_probe },   // Apple
+        { .uri = "/connecttest.txt",          .method = HTTP_GET,  .handler = h_probe },   // Windows
+        { .uri = "/ncsi.txt",                 .method = HTTP_GET,  .handler = h_probe },   // Windows
+        { .uri = "/redirect",                 .method = HTTP_GET,  .handler = h_probe },   // Windows
+        { .uri = "/check_network_status.txt", .method = HTTP_GET,  .handler = h_probe },   // GNOME/NM
+        { .uri = "/canonical.html",           .method = HTTP_GET,  .handler = h_probe },   // Firefox
+        { .uri = "/success.txt",              .method = HTTP_GET,  .handler = h_probe },   // Firefox
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         err = httpd_register_uri_handler(s_server, &uris[i]);
@@ -841,6 +1225,7 @@ esp_err_t web_start(void)
             return err;
         }
     }
-    ESP_LOGI(TAG, "web UI started on port %d", cfg.server_port);
+    httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, h_not_found);
+    ESP_LOGI(TAG, "web UI started on port %d, captive portal on", cfg.server_port);
     return ESP_OK;
 }

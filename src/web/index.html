@@ -14,15 +14,16 @@ nav{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;border-bottom:2px soli
 main{padding:16px;max-width:900px;margin:0 auto}
 button,select,input{font:inherit;color:var(--fg);background:var(--bg);border:2px solid var(--line);border-radius:8px;padding:10px 14px;min-height:48px}
 button{background:var(--accent);color:#000;font-weight:700;cursor:pointer;border-color:var(--accent)}
-button.nav{background:var(--bg);color:var(--fg);border-color:var(--line)}
+button.nav,button.sec{background:var(--bg);color:var(--fg);border-color:var(--line)}
 button.nav.on{background:var(--fg);color:#000}
 button.danger{background:var(--bad);border-color:var(--bad)}
 button.small{min-height:40px;padding:6px 12px}
 button:disabled{opacity:.55;cursor:default}
-input[type=checkbox]{width:28px;height:28px;min-height:0;vertical-align:middle}
+input[type=checkbox],input[type=radio]{width:28px;height:28px;min-height:0;vertical-align:middle;flex:none}
 input,select{width:100%}
 label{display:block;color:var(--label);font-weight:700;margin:14px 0 6px}
 label.inline{display:flex;align-items:center;gap:10px}
+.pw{display:flex;gap:8px}.pw input{flex:1}.pw button{flex:none;min-width:96px}
 .card{background:var(--panel);border:2px solid var(--line);border-radius:10px;padding:14px 16px;margin:0 0 16px}
 .card h2{margin:0 0 10px;font-size:22px;color:var(--label)}
 .kv{display:grid;grid-template-columns:minmax(120px,40%) 1fr;gap:6px 14px}
@@ -30,19 +31,24 @@ label.inline{display:flex;align-items:center;gap:10px}
 .kv .v{font-weight:700;word-break:break-all}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 .banner{border:3px solid var(--warn);color:var(--warn);font-weight:700;padding:12px;border-radius:10px;margin:0 0 16px}
-.msg{font-weight:700;margin-top:12px;min-height:1.4em}
+.banner.bad{border-color:var(--bad);color:var(--bad)}
+.banner .row{margin-top:10px}
+.msg{font-weight:700;margin-top:12px;min-height:1.4em;white-space:pre-line}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
 .hidden{display:none!important}
 .note{color:var(--fg);border-left:4px solid var(--label);padding-left:10px}
 code{font-size:18px;word-break:break-all}
-#login{max-width:420px;margin:40px auto}
+table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);padding:6px 8px;text-align:left;word-break:break-all}th{color:var(--label)}
+#login{max-width:460px;margin:40px auto}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.92);overflow:auto;padding:16px;z-index:10}
+#modal .card{max-width:760px;margin:20px auto}
 </style>
 </head>
 <body>
 <header>
   <h1 id="title">LoRa Gateway</h1>
   <select id="lang" aria-label="Language" style="width:auto"><option value="en">EN</option><option value="ru">RU</option></select>
-  <button id="logout" class="small hidden" data-i18n="logout">Log out</button>
+  <button id="logout" class="small sec hidden" data-i18n="logout">Log out</button>
 </header>
 
 <div id="login" class="card">
@@ -51,13 +57,57 @@ code{font-size:18px;word-break:break-all}
   <input id="pw" type="password" autocomplete="current-password">
   <div class="row"><button id="loginBtn" data-i18n="login">Log in</button></div>
   <div class="msg" id="loginMsg"></div>
-  <p class="note" data-i18n="login_hint">First login: the generated password is shown on the device display.</p>
+  <p class="note" data-i18n="login_hint">First login: the generated password is shown on the device display (USB: serial command "pass show"). In recovery mode use the recovery password.</p>
 </div>
 
 <div id="app" class="hidden">
 <nav id="nav"></nav>
 <main>
+  <div id="recBanner" class="banner bad hidden"></div>
+  <div id="pendBanner" class="banner hidden">
+    <div id="pendText"></div>
+    <div class="row"><button id="pendConfirm" data-i18n="confirm">Confirm settings</button><button id="pendRollback" class="sec" data-i18n="rollback">Roll back now</button></div>
+    <div class="msg" id="pendMsg"></div>
+  </div>
+  <div id="conflictBanner" class="banner bad hidden" data-i18n="conflict">The router network overlaps 10.10.10.0/24 (management subnet). The uplink cannot be used: change the router subnet.</div>
   <div id="defBanner" class="banner hidden" data-i18n="default_pw_banner">Default password is in use. Change it on the Security page.</div>
+
+  <section id="p-setup" class="hidden">
+    <div class="card">
+      <h2 data-i18n="wiz_title">First setup</h2>
+      <p class="note" data-i18n="wiz_hint">Settings are applied with automatic rollback: after the reboot, connect to the new access point, log in with the new web password and press "Confirm".</p>
+      <label for="wRole" data-i18n="role">Role</label>
+      <select id="wRole"><option value="CLIENT">CLIENT</option><option value="SERVER">SERVER</option></select>
+      <label for="wName" data-i18n="dev_name">Device name (1–16)</label>
+      <input id="wName" maxlength="16">
+      <label for="wApSsid" data-i18n="ap_ssid">Access point name (SSID)</label>
+      <input id="wApSsid" maxlength="32">
+      <label for="wApPass" data-i18n="ap_pass_new">Access point password (8–63)</label>
+      <input id="wApPass" type="password" maxlength="63" autocomplete="new-password">
+      <label for="wApPass2" data-i18n="pw_repeat">Repeat password</label>
+      <input id="wApPass2" type="password" maxlength="63" autocomplete="new-password">
+      <label for="wWebPass" data-i18n="web_pass_new">Web interface password (8–64)</label>
+      <input id="wWebPass" type="password" maxlength="64" autocomplete="new-password">
+      <label for="wWebPass2" data-i18n="pw_repeat">Repeat password</label>
+      <input id="wWebPass2" type="password" maxlength="64" autocomplete="new-password">
+      <label data-i18n="netkey">Network key</label>
+      <label class="inline"><input type="radio" name="wNk" value="gen" checked><span data-i18n="nk_gen_first">Generate (first device of the network)</span></label>
+      <label class="inline"><input type="radio" name="wNk" value="paste"><span data-i18n="nk_paste">Paste from another device</span></label>
+      <label class="inline"><input type="radio" name="wNk" value="later"><span data-i18n="nk_later">Later</span></label>
+      <input id="wNkHex" class="hidden" maxlength="64" autocomplete="off" spellcheck="false" placeholder="64 hex">
+      <div id="wUplink" class="hidden">
+        <label for="wStaSsid" data-i18n="uplink_ssid">Router network (SSID)</label>
+        <input id="wStaSsid" maxlength="32" autocomplete="off">
+        <div class="row"><button id="wScan" class="small sec" data-i18n="scan">Scan networks</button></div>
+        <select id="wScanList" class="hidden" style="margin-top:10px"></select>
+        <label for="wStaPass" data-i18n="uplink_pass">Router password (empty = open network)</label>
+        <input id="wStaPass" type="password" maxlength="64" autocomplete="new-password">
+        <p class="note" data-i18n="uplink_test_note">The router connection is tested before saving. During the test (up to 15 s) the access point may switch to the router channel and this page can briefly disconnect.</p>
+      </div>
+      <div class="row"><button id="wGo" data-i18n="wiz_go">Review and apply</button><button id="wSkip" class="sec" data-i18n="wiz_skip">Skip, configure manually</button></div>
+      <div class="msg" id="wMsg"></div>
+    </div>
+  </section>
 
   <section id="p-dashboard">
     <div class="card"><h2 data-i18n="device">Device</h2><div class="kv" id="dashDevice"></div></div>
@@ -70,33 +120,46 @@ code{font-size:18px;word-break:break-all}
     <div class="card">
       <h2 data-i18n="role">Role</h2>
       <select id="role"><option value="CLIENT">CLIENT</option><option value="SERVER">SERVER</option></select>
-      <p class="note" data-i18n="role_hint">SERVER connects to your router and provides Internet. CLIENT has no Internet of its own and serves Wi-Fi users over LoRa.</p>
-    </div>
-    <div class="card" id="uplinkCard">
-      <h2 data-i18n="uplink">Uplink (router)</h2>
-      <label for="staSsid">SSID</label>
-      <input id="staSsid" maxlength="32" autocomplete="off">
-      <div class="row"><button id="scanBtn" class="small" data-i18n="scan">Scan networks</button></div>
-      <select id="scanList" class="hidden" style="margin-top:10px"></select>
-      <label for="staPass" data-i18n="password">Password</label>
-      <input id="staPass" type="password" maxlength="64" autocomplete="new-password">
-      <p class="note" id="staPassNote"></p>
-      <label class="inline"><input id="staOpen" type="checkbox"><span data-i18n="open_net">Open network (no password)</span></label>
+      <p class="note" data-i18n="role_hint">SERVER connects to your router and provides Internet. CLIENT has no Internet of its own and serves Wi-Fi users over LoRa. The management access point and this web page stay available in every role.</p>
+      <label for="devName" data-i18n="dev_name">Device name (1–16)</label>
+      <input id="devName" maxlength="16">
     </div>
     <div class="card">
       <h2 data-i18n="ap">Access point</h2>
       <label for="apSsid">SSID</label>
       <input id="apSsid" maxlength="32">
-      <label for="apPass" data-i18n="ap_pass">Password (8–63 chars, empty = keep)</label>
+      <label for="apPass" data-i18n="ap_pass">New password (8–63, empty = keep)</label>
       <input id="apPass" type="password" maxlength="63" autocomplete="new-password">
+      <label for="apPass2" data-i18n="pw_repeat">Repeat password</label>
+      <input id="apPass2" type="password" maxlength="63" autocomplete="new-password">
       <label for="apCh" data-i18n="channel">Channel</label>
       <select id="apCh"></select>
-      <p class="note" data-i18n="ch_hint">In SERVER role the AP follows the router channel automatically.</p>
+      <p class="note" data-i18n="ch_hint">When connected to a router the AP works on the router channel (single radio).</p>
       <label for="apMax" data-i18n="max_clients">Max Wi-Fi clients</label>
       <select id="apMax"></select>
+      <div id="mgmtOffBox">
+        <label class="inline"><input id="apOff" type="checkbox"><span data-i18n="ap_off">Turn the management access point off (SERVER with router only)</span></label>
+        <p class="warn" style="font-weight:700" data-i18n="ap_off_warn">The web interface will then be reachable only through the router (its IP is on the dashboard). Recovery: press RESET 3 times quickly.</p>
+      </div>
     </div>
-    <div class="row"><button id="wifiSave" data-i18n="save_reboot">Save and reboot</button></div>
+    <div class="row"><button id="wifiApply" data-i18n="review_apply">Review and apply</button></div>
     <div class="msg" id="wifiMsg"></div>
+
+    <div class="card" id="uplinkCard" style="margin-top:16px">
+      <h2 data-i18n="uplink">Uplink (router)</h2>
+      <div class="kv"><div class="k" data-i18n="k_saved">Saved</div><div class="v" id="upSaved">—</div></div>
+      <label for="staSsid" data-i18n="uplink_ssid">Router network (SSID)</label>
+      <input id="staSsid" maxlength="32" autocomplete="off">
+      <div class="row"><button id="scanBtn" class="small sec" data-i18n="scan">Scan networks</button></div>
+      <select id="scanList" class="hidden" style="margin-top:10px"></select>
+      <label for="staPass" data-i18n="password">Password</label>
+      <input id="staPass" type="password" maxlength="64" autocomplete="new-password">
+      <p class="note" id="staPassNote"></p>
+      <label class="inline"><input id="staOpen" type="checkbox"><span data-i18n="open_net">Open network (no password)</span></label>
+      <p class="note" data-i18n="uplink_test_note">The router connection is tested before saving. During the test (up to 15 s) the access point may switch to the router channel and this page can briefly disconnect.</p>
+      <div class="row"><button id="upSave" data-i18n="test_save">Test and save</button><button id="upClear" class="sec" data-i18n="forget">Forget router</button></div>
+      <div class="msg" id="upMsg"></div>
+    </div>
   </section>
 
   <section id="p-lora" class="hidden">
@@ -125,7 +188,7 @@ code{font-size:18px;word-break:break-all}
       <select id="duty"><option value="0">off</option><option value="1">10 %</option><option value="2">1 %</option></select>
     </div>
     <div class="card"><h2 data-i18n="calc">Calculated</h2><div class="kv" id="loraCalc"></div><div id="loraWarn"></div></div>
-    <div class="row"><button id="loraSave" data-i18n="apply">Apply</button></div>
+    <div class="row"><button id="loraApply" data-i18n="review_apply">Review and apply</button></div>
     <div class="msg" id="loraMsg"></div>
     <p class="note" data-i18n="lora_sync_note">Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.</p>
   </section>
@@ -134,13 +197,14 @@ code{font-size:18px;word-break:break-all}
     <div class="card">
       <h2 data-i18n="addr_plan">Address plan</h2>
       <div class="kv">
+        <div class="k" data-i18n="np_mgmt">Web interface (every role)</div><div class="v">http://10.10.10.10/</div>
+        <div class="k" data-i18n="np_ap">Access point subnet</div><div class="v">10.10.10.0/24, DHCP .100–.199</div>
         <div class="k" data-i18n="np_tunnel">LoRa tunnel</div><div class="v">10.218.0.0/24</div>
-        <div class="k" data-i18n="np_client">Client N Wi-Fi</div><div class="v">10.218.N.0/24</div>
-        <div class="k" data-i18n="np_unjoined">Unregistered client</div><div class="v">10.218.253.0/24</div>
-        <div class="k" data-i18n="np_server">Server management</div><div class="v">10.218.254.0/24</div>
       </div>
+      <p class="note" data-i18n="np_note">Every device uses the same management address. A CLIENT will NAT its Wi-Fi users into the tunnel (stage 8). The router network must not be 10.10.10.0/24.</p>
     </div>
-    <p class="note" data-i18n="stage_net">DHCP/DNS options (stage 5) and the IP tunnel with NAPT (stage 6) are not implemented yet.</p>
+    <div class="card"><h2 data-i18n="captive">Captive portal</h2><div class="kv" id="netCaptive"></div>
+      <p class="note" data-i18n="captive_note">Phones and laptops connecting to the access point open this page automatically (DNS answers point to 10.10.10.10, DHCP option 114, RFC 8908 API).</p></div>
   </section>
 
   <section id="p-security" class="hidden">
@@ -150,7 +214,7 @@ code{font-size:18px;word-break:break-all}
       <input id="pwCur" type="password" autocomplete="current-password">
       <label for="pwNew" data-i18n="pw_new">New password (8–64 chars)</label>
       <input id="pwNew" type="password" autocomplete="new-password">
-      <label for="pwNew2" data-i18n="pw_repeat">Repeat new password</label>
+      <label for="pwNew2" data-i18n="pw_repeat">Repeat password</label>
       <input id="pwNew2" type="password" autocomplete="new-password">
       <div class="row"><button id="pwSave" data-i18n="change">Change</button></div>
       <div class="msg" id="pwMsg"></div>
@@ -161,8 +225,10 @@ code{font-size:18px;word-break:break-all}
       <p class="note" data-i18n="netkey_hint">All devices of one network need the same key. Generate it on one device, reveal it and paste it on the others. Compare fingerprints.</p>
       <div class="row">
         <button id="nkGen" class="small" data-i18n="generate">Generate</button>
-        <button id="nkShow" class="small" data-i18n="reveal">Reveal</button>
+        <button id="nkShow" class="small sec" data-i18n="reveal">Reveal</button>
       </div>
+      <label for="nkPw" data-i18n="reveal_prompt">Web password (to reveal the key)</label>
+      <input id="nkPw" type="password" autocomplete="current-password">
       <code id="nkHex"></code>
       <label for="nkIn" data-i18n="netkey_set">Set key (64 hex characters)</label>
       <input id="nkIn" maxlength="64" autocomplete="off" spellcheck="false">
@@ -175,140 +241,222 @@ code{font-size:18px;word-break:break-all}
   <section id="p-diagnostics" class="hidden">
     <div class="card"><h2 data-i18n="system">System</h2><div class="kv" id="diagSys"></div></div>
     <div class="card"><h2 data-i18n="radio_chip">Radio chip</h2><div class="kv" id="diagRadio"></div></div>
-    <p class="note" data-i18n="stage_diag">TX/RX counters, ping and link tests appear in stages 2–8.</p>
+    <p class="note" data-i18n="stage_diag">TX/RX counters, ping and link tests appear in stages 2–10.</p>
   </section>
 
   <section id="p-system" class="hidden">
     <div class="card"><h2 data-i18n="firmware">Firmware</h2><div class="kv" id="sysFw"></div>
-      <p class="note" data-i18n="stage_ota">Firmware upload (OTA) is implemented in stage 10.</p></div>
+      <p class="note" data-i18n="stage_ota">Firmware upload (OTA) is implemented in stage 6.</p></div>
     <div class="card">
       <h2 data-i18n="actions">Actions</h2>
-      <div class="row"><button id="rebootBtn" data-i18n="reboot">Reboot</button></div>
+      <div class="row"><button id="rebootBtn" class="sec" data-i18n="reboot">Reboot</button><button id="wizBtn" class="sec" data-i18n="wiz_title">First setup</button></div>
       <label for="frIn" data-i18n="fr_label">Factory reset: type RESET</label>
       <input id="frIn" autocomplete="off">
       <div class="row"><button id="frBtn" class="danger" data-i18n="factory_reset">Factory reset</button></div>
-      <p class="note" data-i18n="fr_hint">Also possible without the web UI: press RESET 5 times, each within 10 s after start.</p>
+      <p class="note" data-i18n="fr_hint">Without the web UI: RESET 3 times quickly = recovery mode (10 min, recovery password on the display); 5 times = factory reset. Press each time within 10 s after start.</p>
       <div class="msg" id="sysMsg"></div>
     </div>
   </section>
 </main>
 </div>
 
+<div id="modal" class="hidden">
+  <div class="card">
+    <h2 data-i18n="summary">Summary</h2>
+    <table><thead><tr><th data-i18n="setting">Setting</th><th data-i18n="was">Now</th><th data-i18n="will">New</th></tr></thead><tbody id="mChanges"></tbody></table>
+    <h2 style="margin-top:16px" data-i18n="after_title">After applying, the web interface is at</h2>
+    <div class="kv" id="mAfter"></div>
+    <div class="pw" id="mPassRow" style="margin-top:8px"><input id="mPass" type="password" readonly></div>
+    <label for="mTimeout" data-i18n="timeout">Confirm within</label>
+    <select id="mTimeout"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="600">10 min</option><option value="1800">30 min</option></select>
+    <p class="note" id="mNote"></p>
+    <div class="row"><button id="mApply" data-i18n="apply">Apply</button><button id="mCancel" class="sec" data-i18n="cancel">Cancel</button></div>
+    <div class="msg" id="mMsg"></div>
+  </div>
+</div>
+
 <script>
 "use strict";
 const I18N = {
   en: {
-    logout:"Log out", login_title:"Log in", password:"Password", login:"Log in",
-    login_hint:"First login: the generated password is shown on the device display.",
+    logout:"Log out", login_title:"Log in", password:"Password", login:"Log in", show:"Show", hide:"Hide",
+    login_hint:"First login: the generated password is shown on the device display (USB: serial command \"pass show\"). In recovery mode use the recovery password.",
     default_pw_banner:"Default password is in use. Change it on the Security page.",
+    conflict:"The router network overlaps 10.10.10.0/24 (management subnet). The uplink cannot be used: change the router subnet.",
+    rec_banner:"RECOVERY MODE: {t} left. The access point and the web UI use the recovery password. Nothing else was changed; the device returns to normal mode afterwards.",
+    pend_text:"Unconfirmed settings. Automatic rollback in {t}. If everything works, press \"Confirm\".",
+    confirm:"Confirm settings", rollback:"Roll back now", confirmed:"Confirmed.", rolling:"Rolling back… the device reboots with the previous settings.",
+    wiz_title:"First setup", wiz_hint:"Settings are applied with automatic rollback: after the reboot, connect to the new access point, log in with the new web password and press \"Confirm\".",
+    dev_name:"Device name (1–16)", ap_ssid:"Access point name (SSID)", ap_pass_new:"Access point password (8–63)", web_pass_new:"Web interface password (8–64)",
+    nk_gen_first:"Generate (first device of the network)", nk_paste:"Paste from another device", nk_later:"Later",
+    uplink_ssid:"Router network (SSID)", uplink_pass:"Router password (empty = open network)",
+    uplink_test_note:"The router connection is tested before saving. During the test (up to 15 s) the access point may switch to the router channel and this page can briefly disconnect.",
+    wiz_go:"Review and apply", wiz_skip:"Skip, configure manually", testing:"Testing the router connection…",
     device:"Device", link:"Link", role:"Role",
-    role_hint:"SERVER connects to your router and provides Internet. CLIENT has no Internet of its own and serves Wi-Fi users over LoRa.",
-    uplink:"Uplink (router)", scan:"Scan networks", open_net:"Open network (no password)",
-    ap:"Access point", ap_pass:"Password (8–63 chars, empty = keep)", channel:"Channel",
-    ch_hint:"In SERVER role the AP follows the router channel automatically.", max_clients:"Max Wi-Fi clients",
-    save_reboot:"Save and reboot", profile:"Profile", freq:"Frequency, MHz", bw:"Bandwidth, kHz",
+    role_hint:"SERVER connects to your router and provides Internet. CLIENT has no Internet of its own and serves Wi-Fi users over LoRa. The management access point and this web page stay available in every role.",
+    uplink:"Uplink (router)", scan:"Scan networks", open_net:"Open network (no password)", k_saved:"Saved",
+    test_save:"Test and save", forget:"Forget router", up_ok:"Connected and saved.", up_ok_reboot:"Connected and saved. Rebooting to use the uplink…",
+    ap:"Access point", ap_pass:"New password (8–63, empty = keep)", channel:"Channel",
+    ch_hint:"When connected to a router the AP works on the router channel (single radio).", max_clients:"Max Wi-Fi clients",
+    ap_off:"Turn the management access point off (SERVER with router only)",
+    ap_off_warn:"The web interface will then be reachable only through the router (its IP is on the dashboard). Recovery: press RESET 3 times quickly.",
+    review_apply:"Review and apply", profile:"Profile", freq:"Frequency, MHz", bw:"Bandwidth, kHz",
     preamble:"Preamble, symbols", power:"Transmit power", power_dbm:"Power, dBm (2–17)",
     high_power:"High power +20 dBm (duty cycle forced to 1 %)", duty:"Duty cycle limit", calc:"Calculated",
-    apply:"Apply", lora_sync_note:"Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.",
-    addr_plan:"Address plan", np_tunnel:"LoRa tunnel", np_client:"Client N Wi-Fi", np_unjoined:"Unregistered client", np_server:"Server management",
-    stage_net:"DHCP/DNS options (stage 5) and the IP tunnel with NAPT (stage 6) are not implemented yet.",
-    web_pw:"Web password", pw_current:"Current password", pw_new:"New password (8–64 chars)", pw_repeat:"Repeat new password", change:"Change",
+    apply:"Apply", cancel:"Cancel", lora_sync_note:"Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.",
+    addr_plan:"Address plan", np_mgmt:"Web interface (every role)", np_ap:"Access point subnet", np_tunnel:"LoRa tunnel",
+    np_note:"Every device uses the same management address. A CLIENT will NAT its Wi-Fi users into the tunnel (stage 8). The router network must not be 10.10.10.0/24.",
+    captive:"Captive portal", captive_note:"Phones and laptops connecting to the access point open this page automatically (DNS answers point to 10.10.10.10, DHCP option 114, RFC 8908 API).",
+    k_dns:"DNS queries answered",
+    web_pw:"Web password", pw_current:"Current password", pw_new:"New password (8–64 chars)", pw_repeat:"Repeat password", change:"Change",
     netkey:"Network key", fingerprint:"Fingerprint",
     netkey_hint:"All devices of one network need the same key. Generate it on one device, reveal it and paste it on the others. Compare fingerprints.",
     generate:"Generate", reveal:"Reveal", netkey_set:"Set key (64 hex characters)", save:"Save",
     stage_crypto:"Link encryption and the client allowlist are implemented in stage 4.",
-    system:"System", radio_chip:"Radio chip", stage_diag:"TX/RX counters, ping and link tests appear in stages 2–8.",
-    firmware:"Firmware", stage_ota:"Firmware upload (OTA) is implemented in stage 10.", actions:"Actions", reboot:"Reboot",
+    system:"System", radio_chip:"Radio chip", stage_diag:"TX/RX counters, ping and link tests appear in stages 2–10.",
+    firmware:"Firmware", stage_ota:"Firmware upload (OTA) is implemented in stage 6.", actions:"Actions", reboot:"Reboot",
     fr_label:"Factory reset: type RESET", factory_reset:"Factory reset",
-    fr_hint:"Also possible without the web UI: press RESET 5 times, each within 10 s after start.",
-    nav_dashboard:"Dashboard", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Network", nav_security:"Security", nav_diagnostics:"Diagnostics", nav_system:"System",
-    k_id:"Device ID", k_mac:"MAC", k_role:"Role", k_fw:"Firmware", k_uptime:"Uptime", k_battery:"Battery", k_heap:"Free heap",
+    fr_hint:"Without the web UI: RESET 3 times quickly = recovery mode (10 min, recovery password on the display); 5 times = factory reset. Press each time within 10 s after start.",
+    nav_dashboard:"Dashboard", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Network", nav_security:"Security", nav_diagnostics:"Diagnostics", nav_system:"System", nav_setup:"Setup",
+    k_id:"Device ID", k_name:"Name", k_mac:"MAC", k_role:"Role", k_fw:"Firmware", k_uptime:"Uptime", k_battery:"Battery", k_heap:"Free heap", k_health:"Self-check",
     k_ap:"AP", k_ap_ip:"Web address", k_clients:"Wi-Fi clients", k_ap_ch:"AP channel", k_uplink:"Uplink", k_uplink_ip:"Uplink IP", k_gw:"Gateway", k_rssi:"Uplink RSSI",
     k_radio:"Radio", k_profile:"Profile", k_freq:"Frequency", k_mod:"Modulation", k_power:"Power", k_duty:"Duty limit", k_raw:"Raw LoRa bitrate", k_air:"Airtime 255 B", k_air40:"Airtime 40 B",
     k_thr:"Application throughput", k_state:"State", k_reset:"Last reset", k_heap_min:"Min free heap", k_heap_big:"Largest block",
     k_ver:"RegVersion", k_cfg:"Configured", k_freq_set:"Programmed frequency", k_err:"Last error",
-    no_data:"no data", not_found:"NOT FOUND", ok:"OK", failed:"FAILED", yes:"yes", no:"no", stage2:"from stage 8",
+    k_ssid:"Access point", k_url:"Address", k_pass:"AP password", k_newrole:"Role",
+    no_data:"no data", not_found:"NOT FOUND", ok:"OK", failed:"FAILED", yes:"yes", no:"no", stage8:"from stage 8", ap_is_off:"off (setting)",
     sta_off:"off", sta_connecting:"connecting…", sta_connected:"connected", sta_failed:"failed, retrying",
-    saved:"Saved.", saved_reboot:"Saved. Rebooting… reconnect to the access point.", pw_mismatch:"Passwords do not match.",
+    saved:"Saved.", pw_mismatch:"Passwords do not match.", pw_short:"Password must be at least 8 characters.",
     pw_changed:"Password changed. Log in again.", confirm_reboot:"Reboot the device?", rebooting:"Rebooting…",
     fr_done:"Factory reset done. Rebooting with a new generated password (see display).",
     pass_set:"A password is stored. Leave empty to keep it.", pass_none:"No password stored.",
-    scanning:"Scanning…", choose_net:"— choose a network —", reveal_prompt:"Enter the web password to reveal the key",
+    scanning:"Scanning…", choose_net:"— choose a network —", reveal_prompt:"Web password (to reveal the key)",
     w_band:"Frequency/bandwidth leave 433.05–434.79 MHz. Legality is your responsibility.",
     w_power:"Above 10 dBm (10 mW). Check the rules for your country.",
     w_hp:"+20 dBm: SX1278 datasheet limits this mode to 1 % duty cycle. Duty limit 1 % is enforced.",
-    disconnected:"Live updates lost, reconnecting…"
+    summary:"Summary of changes", setting:"Setting", was:"Now", will:"New", after_title:"After applying, the web interface is at",
+    timeout:"Confirm within", pass_unchanged:"unchanged", pass_recovery:"(the AP keeps the recovery password until recovery ends)",
+    note_reboot:"The device reboots. Reconnect to the access point above, open the address and press \"Confirm\" within the time limit — otherwise the previous settings are restored automatically.",
+    note_live:"Applied without reboot. Press \"Confirm\" within the time limit — otherwise the previous settings are restored automatically.",
+    note_wiz:"The device reboots with the new settings. Connect to the access point above, log in with the NEW web password and press \"Confirm\" — otherwise the previous settings are restored automatically.",
+    applied_reboot:"Applied. Rebooting… Connect to \"{s}\" and open {u}. Confirm within {t}.",
+    applied_live:"Applied. Confirm within {t}.", nk_bad:"Network key must be 64 hex characters.",
+    disconnected:"Connection lost, retrying…"
   },
   ru: {
-    logout:"Выйти", login_title:"Вход", password:"Пароль", login:"Войти",
-    login_hint:"Первый вход: сгенерированный пароль показан на дисплее устройства.",
+    logout:"Выйти", login_title:"Вход", password:"Пароль", login:"Войти", show:"Показать", hide:"Скрыть",
+    login_hint:"Первый вход: сгенерированный пароль показан на дисплее устройства (по USB: команда «pass show»). В режиме восстановления — пароль восстановления.",
     default_pw_banner:"Используется пароль по умолчанию. Смените его на странице «Безопасность».",
+    conflict:"Сеть роутера пересекается с 10.10.10.0/24 (подсеть управления). Подключение к роутеру использовать нельзя: смените подсеть роутера.",
+    rec_banner:"РЕЖИМ ВОССТАНОВЛЕНИЯ: осталось {t}. Точка доступа и веб используют пароль восстановления. Остальные настройки не изменены; затем устройство вернётся в обычный режим.",
+    pend_text:"Настройки не подтверждены. Автоматический откат через {t}. Если всё работает — нажмите «Подтвердить».",
+    confirm:"Подтвердить", rollback:"Откатить сейчас", confirmed:"Подтверждено.", rolling:"Откат… устройство перезагрузится с прежними настройками.",
+    wiz_title:"Первая настройка", wiz_hint:"Настройки применяются с автоматическим откатом: после перезагрузки подключитесь к новой точке доступа, войдите с новым паролем веб-интерфейса и нажмите «Подтвердить».",
+    dev_name:"Имя устройства (1–16)", ap_ssid:"Имя точки доступа (SSID)", ap_pass_new:"Пароль точки доступа (8–63)", web_pass_new:"Пароль веб-интерфейса (8–64)",
+    nk_gen_first:"Сгенерировать (первое устройство сети)", nk_paste:"Вставить с другого устройства", nk_later:"Позже",
+    uplink_ssid:"Сеть роутера (SSID)", uplink_pass:"Пароль роутера (пусто = открытая сеть)",
+    uplink_test_note:"Подключение к роутеру проверяется до сохранения. Во время проверки (до 15 с) точка доступа может перейти на канал роутера, и страница ненадолго потеряет связь.",
+    wiz_go:"Проверить и применить", wiz_skip:"Пропустить, настрою вручную", testing:"Проверка подключения к роутеру…",
     device:"Устройство", link:"Канал", role:"Роль",
-    role_hint:"SERVER подключается к роутеру и даёт интернет. CLIENT своего интернета не имеет и раздаёт его Wi-Fi-клиентам через LoRa.",
-    uplink:"Подключение к роутеру", scan:"Найти сети", open_net:"Открытая сеть (без пароля)",
-    ap:"Точка доступа", ap_pass:"Пароль (8–63 символа, пусто = не менять)", channel:"Канал",
-    ch_hint:"В роли SERVER точка доступа автоматически работает на канале роутера.", max_clients:"Макс. Wi-Fi-клиентов",
-    save_reboot:"Сохранить и перезагрузить", profile:"Профиль", freq:"Частота, МГц", bw:"Полоса, кГц",
+    role_hint:"SERVER подключается к роутеру и даёт интернет. CLIENT своего интернета не имеет и раздаёт его Wi-Fi-клиентам через LoRa. Точка доступа управления и эта страница доступны в любой роли.",
+    uplink:"Подключение к роутеру", scan:"Найти сети", open_net:"Открытая сеть (без пароля)", k_saved:"Сохранено",
+    test_save:"Проверить и сохранить", forget:"Забыть роутер", up_ok:"Подключено и сохранено.", up_ok_reboot:"Подключено и сохранено. Перезагрузка для работы через роутер…",
+    ap:"Точка доступа", ap_pass:"Новый пароль (8–63, пусто = не менять)", channel:"Канал",
+    ch_hint:"При подключении к роутеру точка доступа работает на канале роутера (один радиомодуль).", max_clients:"Макс. Wi-Fi-клиентов",
+    ap_off:"Выключить точку доступа управления (только SERVER с роутером)",
+    ap_off_warn:"Веб-интерфейс будет доступен только через роутер (IP — на «Обзоре»). Восстановление: 3 быстрых нажатия RESET.",
+    review_apply:"Проверить и применить", profile:"Профиль", freq:"Частота, МГц", bw:"Полоса, кГц",
     preamble:"Преамбула, символов", power:"Мощность передатчика", power_dbm:"Мощность, dBm (2–17)",
     high_power:"Высокая мощность +20 dBm (скважность принудительно 1 %)", duty:"Ограничение скважности", calc:"Расчёт",
-    apply:"Применить", lora_sync_note:"Настройки на обоих устройствах должны совпадать. С этапа 2 смена согласуется по эфиру с автоматическим откатом.",
-    addr_plan:"Адресация", np_tunnel:"LoRa-туннель", np_client:"Wi-Fi клиента N", np_unjoined:"Незарегистрированный клиент", np_server:"Управление сервером",
-    stage_net:"Параметры DHCP/DNS (этап 5) и IP-туннель с NAPT (этап 6) ещё не реализованы.",
-    web_pw:"Пароль веб-интерфейса", pw_current:"Текущий пароль", pw_new:"Новый пароль (8–64 символа)", pw_repeat:"Повторите новый пароль", change:"Сменить",
+    apply:"Применить", cancel:"Отмена", lora_sync_note:"Настройки на обоих устройствах должны совпадать. С этапа 2 смена согласуется по эфиру с автоматическим откатом.",
+    addr_plan:"Адресация", np_mgmt:"Веб-интерфейс (любая роль)", np_ap:"Подсеть точки доступа", np_tunnel:"LoRa-туннель",
+    np_note:"У всех устройств один и тот же адрес управления. CLIENT будет транслировать (NAT) своих Wi-Fi-клиентов в туннель (этап 8). Сеть роутера не должна быть 10.10.10.0/24.",
+    captive:"Captive portal", captive_note:"Телефоны и ноутбуки при подключении к точке доступа сами открывают эту страницу (DNS отвечает 10.10.10.10, DHCP option 114, RFC 8908 API).",
+    k_dns:"Отвечено DNS-запросов",
+    web_pw:"Пароль веб-интерфейса", pw_current:"Текущий пароль", pw_new:"Новый пароль (8–64 символа)", pw_repeat:"Повторите пароль", change:"Сменить",
     netkey:"Ключ сети", fingerprint:"Отпечаток",
     netkey_hint:"У всех устройств одной сети ключ должен совпадать. Сгенерируйте его на одном устройстве, откройте и вставьте на остальных. Сверьте отпечатки.",
     generate:"Сгенерировать", reveal:"Показать", netkey_set:"Задать ключ (64 hex-символа)", save:"Сохранить",
     stage_crypto:"Шифрование канала и allowlist клиентов — этап 4.",
-    system:"Система", radio_chip:"Радиомодуль", stage_diag:"Счётчики TX/RX, ping и тесты канала появятся на этапах 2–8.",
-    firmware:"Прошивка", stage_ota:"Загрузка прошивки (OTA) — этап 10.", actions:"Действия", reboot:"Перезагрузить",
+    system:"Система", radio_chip:"Радиомодуль", stage_diag:"Счётчики TX/RX, ping и тесты канала появятся на этапах 2–10.",
+    firmware:"Прошивка", stage_ota:"Загрузка прошивки (OTA) — этап 6.", actions:"Действия", reboot:"Перезагрузить",
     fr_label:"Сброс к заводским: введите RESET", factory_reset:"Сброс к заводским",
-    fr_hint:"Без веб-интерфейса: нажмите RESET 5 раз, каждый раз в течение 10 с после старта.",
-    nav_dashboard:"Обзор", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Сеть", nav_security:"Безопасность", nav_diagnostics:"Диагностика", nav_system:"Система",
-    k_id:"ID устройства", k_mac:"MAC", k_role:"Роль", k_fw:"Прошивка", k_uptime:"Время работы", k_battery:"Батарея", k_heap:"Свободно RAM",
+    fr_hint:"Без веб-интерфейса: 3 быстрых нажатия RESET — режим восстановления (10 мин, пароль восстановления на дисплее); 5 нажатий — сброс к заводским. Каждое нажатие — в течение 10 с после старта.",
+    nav_dashboard:"Обзор", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Сеть", nav_security:"Безопасность", nav_diagnostics:"Диагностика", nav_system:"Система", nav_setup:"Настройка",
+    k_id:"ID устройства", k_name:"Имя", k_mac:"MAC", k_role:"Роль", k_fw:"Прошивка", k_uptime:"Время работы", k_battery:"Батарея", k_heap:"Свободно RAM", k_health:"Самопроверка",
     k_ap:"Точка доступа", k_ap_ip:"Адрес веб", k_clients:"Wi-Fi-клиенты", k_ap_ch:"Канал AP", k_uplink:"Роутер", k_uplink_ip:"IP от роутера", k_gw:"Шлюз", k_rssi:"RSSI роутера",
     k_radio:"Радио", k_profile:"Профиль", k_freq:"Частота", k_mod:"Модуляция", k_power:"Мощность", k_duty:"Лимит скважности", k_raw:"Raw LoRa bitrate", k_air:"Время в эфире 255 B", k_air40:"Время в эфире 40 B",
     k_thr:"Application throughput", k_state:"Состояние", k_reset:"Причина сброса", k_heap_min:"Минимум свободной RAM", k_heap_big:"Крупнейший блок",
     k_ver:"RegVersion", k_cfg:"Настроен", k_freq_set:"Запрограммированная частота", k_err:"Последняя ошибка",
-    no_data:"нет данных", not_found:"НЕ НАЙДЕН", ok:"OK", failed:"ОШИБКА", yes:"да", no:"нет", stage2:"с этапа 8",
+    k_ssid:"Точка доступа", k_url:"Адрес", k_pass:"Пароль AP", k_newrole:"Роль",
+    no_data:"нет данных", not_found:"НЕ НАЙДЕН", ok:"OK", failed:"ОШИБКА", yes:"да", no:"нет", stage8:"с этапа 8", ap_is_off:"выкл. (настройка)",
     sta_off:"выкл.", sta_connecting:"подключение…", sta_connected:"подключено", sta_failed:"ошибка, повтор",
-    saved:"Сохранено.", saved_reboot:"Сохранено. Перезагрузка… переподключитесь к точке доступа.", pw_mismatch:"Пароли не совпадают.",
+    saved:"Сохранено.", pw_mismatch:"Пароли не совпадают.", pw_short:"Пароль — минимум 8 символов.",
     pw_changed:"Пароль изменён. Войдите заново.", confirm_reboot:"Перезагрузить устройство?", rebooting:"Перезагрузка…",
     fr_done:"Сброс выполнен. Перезагрузка с новым сгенерированным паролем (см. дисплей).",
     pass_set:"Пароль сохранён. Оставьте пустым, чтобы не менять.", pass_none:"Пароль не задан.",
-    scanning:"Поиск…", choose_net:"— выберите сеть —", reveal_prompt:"Введите пароль веб-интерфейса, чтобы показать ключ",
+    scanning:"Поиск…", choose_net:"— выберите сеть —", reveal_prompt:"Пароль веб-интерфейса (чтобы показать ключ)",
     w_band:"Частота/полоса выходят за 433,05–434,79 МГц. Законность — ваша ответственность.",
     w_power:"Больше 10 dBm (10 мВт). Проверьте правила своей страны.",
     w_hp:"+20 dBm: по datasheet SX1278 этот режим ограничен скважностью 1 %. Лимит 1 % включён принудительно.",
-    disconnected:"Нет живых данных, переподключение…"
+    summary:"Что изменится", setting:"Параметр", was:"Сейчас", will:"Станет", after_title:"После применения веб-интерфейс будет",
+    timeout:"Подтвердить в течение", pass_unchanged:"не меняется", pass_recovery:"(до конца восстановления AP использует пароль восстановления)",
+    note_reboot:"Устройство перезагрузится. Подключитесь к точке доступа выше, откройте адрес и нажмите «Подтвердить» в отведённое время — иначе прежние настройки вернутся автоматически.",
+    note_live:"Применится без перезагрузки. Нажмите «Подтвердить» в отведённое время — иначе прежние настройки вернутся автоматически.",
+    note_wiz:"Устройство перезагрузится с новыми настройками. Подключитесь к точке доступа выше, войдите с НОВЫМ паролем веб-интерфейса и нажмите «Подтвердить» — иначе прежние настройки вернутся автоматически.",
+    applied_reboot:"Применено. Перезагрузка… Подключитесь к «{s}» и откройте {u}. Подтвердите в течение {t}.",
+    applied_live:"Применено. Подтвердите в течение {t}.", nk_bad:"Ключ сети — 64 hex-символа.",
+    disconnected:"Нет связи, повтор…"
   }
 };
 
 const $ = id => document.getElementById(id);
 const PAGES = ["dashboard","wifi","lora","network","security","diagnostics","system"];
-let lang = "en", cfg = null, last = null, ws = null, wsTimer = null;
+let lang = "en", cfg = null, last = null, ws = null, wsTimer = null, pendingReq = null, forceWizard = false;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
-function t(k) { return (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k; }
+function t(k, p) { let s = (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k; if (p) for (const x in p) s = s.replace("{" + x + "}", p[x]); return s; }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function mmss(s) { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+// Eye button for every password field (visible text is easier with poor eyesight).
+function addEyes() {
+  document.querySelectorAll("input[type=password]").forEach(inp => {
+    if (inp.dataset.eye) return;
+    inp.dataset.eye = "1";
+    let wrap = inp.parentElement;
+    if (!wrap.classList.contains("pw")) { wrap = document.createElement("div"); wrap.className = "pw"; inp.replaceWith(wrap); wrap.appendChild(inp); }
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "small sec eye"; b.textContent = t("show");
+    b.onclick = () => { const vis = inp.type === "password"; inp.type = vis ? "text" : "password"; b.textContent = t(vis ? "hide" : "show"); };
+    wrap.appendChild(b);
+  });
+}
 
 function applyLang() {
   document.documentElement.lang = lang;
   document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("button.eye").forEach(b => { b.textContent = t(b.previousElementSibling.type === "password" ? "show" : "hide"); });
   buildNav();
   if (last) render(last);
   if (cfg) fillForms();
 }
 
+function wizardMode() { return cfg && (!cfg.setup_done || forceWizard); }
+
 function buildNav() {
+  if (wizardMode()) { $("nav").innerHTML = ""; return; }
   const cur = (location.hash || "#dashboard").slice(1);
   $("nav").innerHTML = PAGES.map(p => `<button class="nav${p === cur ? " on" : ""}" data-p="${p}">${esc(t("nav_" + p))}</button>`).join("");
   $("nav").querySelectorAll("button").forEach(b => b.onclick = () => { location.hash = b.dataset.p; });
 }
 
 function showPage() {
+  const wiz = wizardMode();
+  $("p-setup").classList.toggle("hidden", !wiz);
   let cur = (location.hash || "#dashboard").slice(1);
   if (!PAGES.includes(cur)) cur = "dashboard";
-  PAGES.forEach(p => $("p-" + p).classList.toggle("hidden", p !== cur));
+  PAGES.forEach(p => $("p-" + p).classList.toggle("hidden", wiz || p !== cur));
   buildNav();
 }
 
@@ -323,11 +471,7 @@ async function api(path, body) {
 }
 
 function msg(id, text, cls) { const el = $(id); el.textContent = text; el.className = "msg " + (cls || ""); }
-
-function kv(id, rows) {
-  $(id).innerHTML = rows.map(([k, v, cls]) => `<div class="k">${esc(t(k))}</div><div class="v ${cls || ""}">${esc(v)}</div>`).join("");
-}
-
+function kv(id, rows) { $(id).innerHTML = rows.map(([k, v, cls]) => `<div class="k">${esc(t(k))}</div><div class="v ${cls || ""}">${esc(v)}</div>`).join(""); }
 function fmtUptime(s) {
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return (d ? d + "d " : "") + String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
@@ -346,13 +490,21 @@ function rawBps(sf, bw, cr) { return Math.floor(sf * bw * 4 / (Math.pow(2, sf) *
 
 function render(s) {
   last = s;
-  $("title").textContent = "LoRa Gateway · " + s.role + " · " + s.id.slice(-4);
-  $("defBanner").classList.toggle("hidden", !s.pass_default);
+  $("title").textContent = "LoRa Gateway · " + s.role + " · " + (s.name || s.id.slice(-4));
+  $("defBanner").classList.toggle("hidden", !s.pass_default || wizardMode());
+  $("conflictBanner").classList.toggle("hidden", !s.wifi.uplink_conflict);
+  $("recBanner").classList.toggle("hidden", !s.recovery.active);
+  if (s.recovery.active) $("recBanner").textContent = t("rec_banner", { t: mmss(s.recovery.remaining_s) });
+  $("pendBanner").classList.toggle("hidden", !s.apply.pending);
+  if (s.apply.pending) $("pendText").textContent = t("pend_text", { t: mmss(s.apply.remaining_s) });
+
   const bat = s.bat_mv >= 2500 && s.bat_mv < 4300 ? (s.bat_mv / 1000).toFixed(2) + " V" : t("no_data");
-  kv("dashDevice", [["k_id", s.id], ["k_role", s.role], ["k_fw", s.fw], ["k_uptime", fmtUptime(s.uptime_s)],
+  kv("dashDevice", [["k_id", s.id], ["k_name", s.name || "—"], ["k_role", s.role], ["k_fw", s.fw], ["k_uptime", fmtUptime(s.uptime_s)],
                     ["k_battery", bat], ["k_heap", Math.round(s.heap_free / 1024) + " KB"]]);
   const w = s.wifi, staCls = { connected: "ok", connecting: "warn", failed: "bad", off: "" }[w.sta_state];
-  const wifiRows = [["k_ap", w.ap_ssid], ["k_ap_ip", "http://" + w.ap_ip + "/"], ["k_clients", String(w.ap_clients)], ["k_ap_ch", String(w.ap_channel)]];
+  const wifiRows = w.ap_on
+    ? [["k_ap", w.ap_ssid], ["k_ap_ip", s.mgmt_url], ["k_clients", String(w.ap_clients)], ["k_ap_ch", String(w.ap_channel)]]
+    : [["k_ap", t("ap_is_off"), "warn"]];
   if (s.role === "SERVER") {
     wifiRows.push(["k_uplink", (w.sta_ssid || "—") + " · " + t("sta_" + w.sta_state), staCls]);
     if (w.sta_state === "connected") wifiRows.push(["k_uplink_ip", w.sta_ip], ["k_gw", w.sta_gw], ["k_rssi", w.sta_rssi + " dBm"]);
@@ -367,30 +519,39 @@ function render(s) {
       ["k_mod", "SF" + l.sf + " · " + (l.bw_hz / 1000) + " kHz · CR 4/" + l.cr],
       ["k_power", l.power_dbm + " dBm" + (l.high_power ? " (HIGH)" : "")], ["k_duty", l.duty_limit],
       ["k_raw", l.raw_bps ? fmtBps(l.raw_bps) : "—"], ["k_air", l.airtime_255_ms ? l.airtime_255_ms.toFixed(1) + " ms" : "—"],
-      ["k_thr", t("stage2")]]);
+      ["k_thr", t("stage8")]]);
   }
   kv("dashLink", [["k_state", s.link.state]]);
-  kv("diagSys", [["k_reset", s.reset_reason], ["k_uptime", fmtUptime(s.uptime_s)], ["k_heap", s.heap_free + " B"],
+  kv("netCaptive", [["k_ap_ip", s.mgmt_url], ["k_dns", String(w.dns_queries)]]);
+  kv("diagSys", [["k_reset", s.reset_reason], ["k_health", s.health], ["k_uptime", fmtUptime(s.uptime_s)], ["k_heap", s.heap_free + " B"],
                  ["k_heap_min", s.heap_min + " B"], ["k_heap_big", s.heap_largest + " B"], ["k_mac", s.mac]]);
   kv("diagRadio", [["k_radio", l.present ? "SX127x" : t("not_found"), l.present ? "ok" : "bad"],
     ["k_ver", "0x" + l.version.toString(16).toUpperCase().padStart(2, "0")], ["k_cfg", l.configured ? t("yes") : t("no"), l.configured ? "ok" : "bad"],
     ["k_freq_set", l.freq_hz_set ? (l.freq_hz_set / 1e6).toFixed(6) + " MHz" : "—"], ["k_err", l.error || "—"]]);
-  kv("sysFw", [["k_fw", s.fw], ["k_id", s.id], ["k_role", s.role]]);
-  $("uplinkCard").classList.toggle("hidden", $("role").value !== "SERVER");
+  kv("sysFw", [["k_fw", s.fw], ["k_id", s.id], ["k_role", s.role], ["k_health", s.health]]);
 }
 
 function opts(sel, list, val) { $(sel).innerHTML = list.map(([v, txt]) => `<option value="${v}">${esc(txt)}</option>`).join(""); if (val !== undefined) $(sel).value = String(val); }
 
+function roleForms() {
+  const srv = $("role").value === "SERVER";
+  $("mgmtOffBox").classList.toggle("hidden", !srv || !cfg.wifi.sta_ssid);
+  if (!srv) $("apOff").checked = false;
+  $("wUplink").classList.toggle("hidden", $("wRole").value !== "SERVER");
+}
+
 function fillForms() {
   const w = cfg.wifi, l = cfg.lora;
-  $("role").value = cfg.role;
-  $("staSsid").value = w.sta_ssid;
-  $("staPass").value = ""; $("staOpen").checked = false;
+  $("role").value = cfg.role; $("devName").value = cfg.name || "";
+  $("upSaved").textContent = w.sta_ssid || "—";
+  $("staSsid").value = w.sta_ssid; $("staPass").value = ""; $("staOpen").checked = false;
   $("staPassNote").textContent = w.sta_pass_set ? t("pass_set") : t("pass_none");
-  $("apSsid").value = w.ap_ssid; $("apPass").value = "";
+  $("apSsid").value = w.ap_ssid; $("apPass").value = ""; $("apPass2").value = "";
   opts("apCh", Array.from({ length: 13 }, (_, i) => [i + 1, String(i + 1)]), w.ap_channel);
   opts("apMax", Array.from({ length: 8 }, (_, i) => [i + 1, String(i + 1)]), w.ap_max_conn);
-  $("uplinkCard").classList.toggle("hidden", cfg.role !== "SERVER");
+  $("apOff").checked = w.ap_mgmt_off;
+
+  if (!$("wApSsid").value) { $("wRole").value = cfg.role; $("wName").value = cfg.name || ""; $("wApSsid").value = w.ap_ssid; }
 
   $("profile").value = l.profile;
   $("freq").value = (l.freq_hz / 1e6).toFixed(3);
@@ -400,7 +561,9 @@ function fillForms() {
   opts("pwr", Array.from({ length: 16 }, (_, i) => [i + 2, (i + 2) + " dBm"]), Math.min(l.power_dbm, 17));
   $("hp").checked = l.high_power; $("duty").value = String(l.duty_limit);
   $("nkFp").textContent = cfg.security.net_key_set ? cfg.security.net_key_fp : "—";
+  roleForms();
   loraFormState();
+  showPage();
 }
 
 const PRESETS = { FAST: [7, 500000, 5, 8], BALANCED: [8, 250000, 5, 8], RANGE: [10, 125000, 5, 8] };
@@ -421,6 +584,56 @@ function loraFormState() {
   $("loraWarn").innerHTML = warns.map(x => `<p class="warn" style="font-weight:700">${esc(x)}</p>`).join("");
 }
 
+// Returns an error text or "" — both password fields must match.
+function checkPair(a, b, optional) {
+  const p = $(a).value;
+  if (!p && optional) return "";
+  if (p.length < 8) return t("pw_short");
+  if (p !== $(b).value) return t("pw_mismatch");
+  return "";
+}
+
+// ---- apply with confirmation (summary modal)
+function openModal(preview, body, endpoint, passText, wizard) {
+  pendingReq = { body, endpoint, msgId: wizard ? "wMsg" : (endpoint === "lora" ? "loraMsg" : "wifiMsg") };
+  $("mChanges").innerHTML = (preview.changes || []).map(c => `<tr><td>${esc(c.key)}</td><td>${esc(c.from)}</td><td>${esc(c.to)}</td></tr>`).join("");
+  const a = preview.after;
+  const rows = [["k_ssid", a.ap_on ? a.ssid : t("ap_is_off")], ["k_url", a.ap_on ? a.url : "http://<uplink IP>/"], ["k_newrole", a.role]];
+  kv("mAfter", rows);
+  $("mPass").type = "password";
+  const eye = $("mPassRow").querySelector("button.eye"); if (eye) eye.textContent = t("show");
+  $("mPass").value = passText ? passText : t("pass_unchanged") + (last && last.recovery.active ? " " + t("pass_recovery") : "");
+  $("mNote").textContent = t(wizard ? "note_wiz" : (preview.reboot ? "note_reboot" : "note_live"));
+  msg("mMsg", "");
+  $("mApply").disabled = false;
+  $("modal").classList.remove("hidden");
+}
+function closeModal() { $("modal").classList.add("hidden"); $("mPass").value = ""; pendingReq = null; }
+
+async function doApply() {
+  if (!pendingReq) return;
+  const r0 = pendingReq, timeout = +$("mTimeout").value;
+  const body = Object.assign({}, r0.body, { timeout_s: timeout });
+  $("mApply").disabled = true;
+  if (r0.endpoint === "setup" && body.uplink) msg("mMsg", t("testing"), "warn");
+  try {
+    const r = await api(r0.endpoint === "setup" ? "/api/setup" : "/api/apply", body);
+    const reboot = r0.endpoint === "setup" || r.reboot;
+    const text = reboot ? t("applied_reboot", { s: r.after.ssid, u: r.after.url, t: mmss(timeout) }) : t("applied_live", { t: mmss(timeout) });
+    closeModal();
+    msg(r0.msgId, text, "ok");
+    if (r0.endpoint === "setup") { ["wApPass", "wApPass2", "wWebPass", "wWebPass2", "wStaPass", "wNkHex"].forEach(i => $(i).value = ""); }
+    ["apPass", "apPass2"].forEach(i => $(i).value = "");
+    if (!reboot) { await loadConfig(); }
+  } catch (e) { msg("mMsg", e.message, "bad"); $("mApply").disabled = false; }
+}
+
+async function preview(body, endpoint, passText) {
+  const msgId = endpoint === "lora" ? "loraMsg" : "wifiMsg";
+  try { const p = await api("/api/apply/preview", body); msg(msgId, ""); openModal(p, body, endpoint, passText, false); }
+  catch (e) { msg(msgId, e.message, "bad"); }
+}
+
 async function loadConfig() { cfg = await api("/api/config"); fillForms(); }
 
 function connectWs() {
@@ -439,7 +652,6 @@ function showLogin() {
 }
 async function showApp() {
   $("login").classList.add("hidden"); $("app").classList.remove("hidden"); $("logout").classList.remove("hidden");
-  showPage();
   await loadConfig();
   await poll();
 }
@@ -449,53 +661,102 @@ async function doLogin() {
   catch (e) { msg("loginMsg", e.message, "bad"); }
 }
 
+async function scanInto(btn, list, msgId) {
+  btn.disabled = true; msg(msgId, t("scanning"));
+  try {
+    const r = await api("/api/wifi/scan");
+    const nets = r.networks.filter(n => n.ssid).sort((a, b) => b.rssi - a.rssi);
+    list.innerHTML = `<option value="">${esc(t("choose_net"))}</option>` +
+      nets.map(n => `<option value="${esc(n.ssid)}">${esc(n.ssid)} · ${n.rssi} dBm · ch ${n.channel}${n.secure ? "" : " · open"}</option>`).join("");
+    list.classList.remove("hidden"); msg(msgId, "");
+  } catch (e) { msg(msgId, e.message, "bad"); }
+  btn.disabled = false;
+}
+
 function bind() {
   $("lang").onchange = () => { lang = $("lang").value; store("lang", lang); applyLang(); };
   $("loginBtn").onclick = doLogin;
   $("pw").onkeydown = e => { if (e.key === "Enter") doLogin(); };
   $("logout").onclick = async () => { try { await api("/api/logout", {}); } catch (e) {} showLogin(); };
   window.onhashchange = showPage;
-  $("role").onchange = () => $("uplinkCard").classList.toggle("hidden", $("role").value !== "SERVER");
+  $("role").onchange = roleForms; $("wRole").onchange = roleForms;
 
-  $("scanBtn").onclick = async () => {
-    const b = $("scanBtn"); b.disabled = true; msg("wifiMsg", t("scanning"));
-    try {
-      const r = await api("/api/wifi/scan");
-      const nets = r.networks.filter(n => n.ssid).sort((a, b) => b.rssi - a.rssi);
-      $("scanList").innerHTML = `<option value="">${esc(t("choose_net"))}</option>` +
-        nets.map(n => `<option value="${esc(n.ssid)}">${esc(n.ssid)} · ${n.rssi} dBm · ch ${n.channel}${n.secure ? "" : " · open"}</option>`).join("");
-      $("scanList").classList.remove("hidden"); msg("wifiMsg", "");
-    } catch (e) { msg("wifiMsg", e.message, "bad"); }
-    b.disabled = false;
+  $("pendConfirm").onclick = async () => { try { await api("/api/apply/confirm", {}); msg("pendMsg", t("confirmed"), "ok"); await loadConfig(); } catch (e) { msg("pendMsg", e.message, "bad"); } };
+  $("pendRollback").onclick = async () => { try { await api("/api/apply/rollback", {}); msg("pendMsg", t("rolling"), "warn"); } catch (e) { msg("pendMsg", e.message, "bad"); } };
+
+  // Wizard
+  document.querySelectorAll("input[name=wNk]").forEach(r => r.onchange = () => $("wNkHex").classList.toggle("hidden", r.value !== "paste" || !r.checked));
+  $("wScan").onclick = () => scanInto($("wScan"), $("wScanList"), "wMsg");
+  $("wScanList").onchange = () => { if ($("wScanList").value) $("wStaSsid").value = $("wScanList").value; };
+  $("wSkip").onclick = async () => {
+    try { if (!cfg.setup_done) await api("/api/setup", { skip: true }); forceWizard = false; await loadConfig(); } catch (e) { msg("wMsg", e.message, "bad"); }
   };
-  $("scanList").onchange = () => { if ($("scanList").value) $("staSsid").value = $("scanList").value; };
-
-  $("wifiSave").onclick = async () => {
-    const body = { role: $("role").value, ap_ssid: $("apSsid").value.trim(), ap_channel: +$("apCh").value, ap_max_conn: +$("apMax").value };
-    if (body.role === "SERVER") {
-      body.sta_ssid = $("staSsid").value.trim();
-      if ($("staOpen").checked) body.sta_pass = ""; else if ($("staPass").value) body.sta_pass = $("staPass").value;
+  $("wGo").onclick = () => {
+    const err = checkPair("wApPass", "wApPass2") || checkPair("wWebPass", "wWebPass2");
+    if (err) return msg("wMsg", err, "bad");
+    const body = { role: $("wRole").value, ap_ssid: $("wApSsid").value.trim(), ap_pass: $("wApPass").value, web_pass: $("wWebPass").value };
+    if ($("wName").value.trim()) body.name = $("wName").value.trim();
+    const nk = document.querySelector("input[name=wNk]:checked").value;
+    if (nk === "gen") body.net_key = { generate: true };
+    if (nk === "paste") {
+      const hex = $("wNkHex").value.trim();
+      if (!/^[0-9a-fA-F]{64}$/.test(hex)) return msg("wMsg", t("nk_bad"), "bad");
+      body.net_key = { hex };
     }
+    if (body.role === "SERVER" && $("wStaSsid").value.trim()) body.uplink = { ssid: $("wStaSsid").value.trim(), pass: $("wStaPass").value };
+    const changes = [["role", cfg.role, body.role], ["ap_ssid", cfg.wifi.ap_ssid, body.ap_ssid], ["ap_pass", "••••", "••••"], ["web_pass", "••••", "••••"]];
+    if (body.name) changes.push(["name", cfg.name || "—", body.name]);
+    if (body.net_key) changes.push(["net_key", cfg.security.net_key_set ? cfg.security.net_key_fp : "—", nk === "gen" ? "new" : "pasted"]);
+    if (body.uplink) changes.push(["uplink", cfg.wifi.sta_ssid || "—", body.uplink.ssid]);
+    openModal({ changes: changes.map(([key, from, to]) => ({ key, from, to })), reboot: true,
+                after: { ssid: body.ap_ssid, url: "http://10.10.10.10/", ap_on: true, role: body.role } },
+              body, "setup", body.ap_pass, true);
+  };
+  $("wizBtn").onclick = () => { forceWizard = true; showPage(); window.scrollTo(0, 0); };
+
+  // Wi-Fi page
+  $("scanBtn").onclick = () => scanInto($("scanBtn"), $("scanList"), "upMsg");
+  $("scanList").onchange = () => { if ($("scanList").value) $("staSsid").value = $("scanList").value; };
+  $("wifiApply").onclick = () => {
+    const err = checkPair("apPass", "apPass2", true);
+    if (err) return msg("wifiMsg", err, "bad");
+    const body = { role: $("role").value, ap_ssid: $("apSsid").value.trim(), ap_channel: +$("apCh").value, ap_max_conn: +$("apMax").value, ap_mgmt_off: $("apOff").checked };
+    if ($("devName").value.trim()) body.name = $("devName").value.trim();
     if ($("apPass").value) body.ap_pass = $("apPass").value;
-    try { await api("/api/config/wifi", body); await api("/api/system/reboot", {}); msg("wifiMsg", t("saved_reboot"), "ok"); }
-    catch (e) { msg("wifiMsg", e.message, "bad"); }
+    preview(body, "wifi", $("apPass").value);
+  };
+  $("upSave").onclick = async () => {
+    const body = { ssid: $("staSsid").value.trim() };
+    if ($("staOpen").checked) body.pass = ""; else if ($("staPass").value) body.pass = $("staPass").value;
+    $("upSave").disabled = true; msg("upMsg", t("testing"), "warn");
+    try { const r = await api("/api/wifi/uplink", body); $("staPass").value = ""; msg("upMsg", t(r.reboot_required ? "up_ok_reboot" : "up_ok"), "ok"); if (!r.reboot_required) await loadConfig(); }
+    catch (e) { msg("upMsg", e.message, "bad"); }
+    $("upSave").disabled = false;
+  };
+  $("upClear").onclick = async () => {
+    try { await api("/api/wifi/uplink", { clear: true }); msg("upMsg", t("saved"), "ok"); await loadConfig(); } catch (e) { msg("upMsg", e.message, "bad"); }
   };
 
+  // LoRa page
   ["profile", "sf", "bw", "cr", "pre", "freq", "pwr", "hp", "duty"].forEach(id => $(id).addEventListener("input", loraFormState));
   $("profile").onchange = loraFormState;
-  $("loraSave").onclick = async () => {
+  $("loraApply").onclick = () => {
     const sync = parseInt($("sync").value, 16);
-    const body = { profile: $("profile").value, freq_hz: Math.round(parseFloat($("freq").value) * 1e6), sync_word: isNaN(sync) ? -1 : sync,
-                   power_dbm: +$("pwr").value, high_power: $("hp").checked, duty_limit: +$("duty").value };
-    if (body.profile === "CUSTOM") Object.assign(body, { sf: +$("sf").value, bw_hz: +$("bw").value, cr: +$("cr").value, preamble: +$("pre").value });
-    try { await api("/api/config/lora", body); msg("loraMsg", t("saved"), "ok"); await loadConfig(); }
-    catch (e) { msg("loraMsg", e.message, "bad"); }
+    const l = { profile: $("profile").value, freq_hz: Math.round(parseFloat($("freq").value) * 1e6), sync_word: isNaN(sync) ? -1 : sync,
+                power_dbm: +$("pwr").value, high_power: $("hp").checked, duty_limit: +$("duty").value };
+    if (l.profile === "CUSTOM") Object.assign(l, { sf: +$("sf").value, bw_hz: +$("bw").value, cr: +$("cr").value, preamble: +$("pre").value });
+    preview({ lora: l }, "lora", "");
   };
 
+  $("mApply").onclick = doApply;
+  $("mCancel").onclick = closeModal;
+
+  // Security
   $("pwSave").onclick = async () => {
-    if ($("pwNew").value !== $("pwNew2").value) return msg("pwMsg", t("pw_mismatch"), "bad");
+    const err = checkPair("pwNew", "pwNew2");
+    if (err) return msg("pwMsg", err, "bad");
     try { await api("/api/security/password", { current: $("pwCur").value, new: $("pwNew").value });
-          ["pwCur", "pwNew", "pwNew2"].forEach(i => $(i).value = ""); alert(t("pw_changed")); showLogin(); }
+          ["pwCur", "pwNew", "pwNew2"].forEach(i => $(i).value = ""); msg("loginMsg", t("pw_changed"), "ok"); showLogin(); }
     catch (e) { msg("pwMsg", e.message, "bad"); }
   };
   $("nkGen").onclick = async () => {
@@ -503,8 +764,7 @@ function bind() {
     catch (e) { msg("nkMsg", e.message, "bad"); }
   };
   $("nkShow").onclick = async () => {
-    const pw = prompt(t("reveal_prompt")); if (!pw) return;
-    try { const r = await api("/api/security/netkey/show", { password: pw }); $("nkHex").textContent = r.key_hex; msg("nkMsg", ""); }
+    try { const r = await api("/api/security/netkey/show", { password: $("nkPw").value }); $("nkPw").value = ""; $("nkHex").textContent = r.key_hex; msg("nkMsg", ""); }
     catch (e) { msg("nkMsg", e.message, "bad"); }
   };
   $("nkSet").onclick = async () => {
@@ -525,9 +785,10 @@ function bind() {
 (async function init() {
   lang = store("lang") || ((navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en");
   $("lang").value = lang;
+  addEyes();
   bind();
   applyLang();
-  try { await api("/api/config"); await showApp(); } catch (e) { showLogin(); }
+  try { await showApp(); } catch (e) { showLogin(); }
 })();
 </script>
 </body>
