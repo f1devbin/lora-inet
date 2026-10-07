@@ -1,0 +1,5 @@
+## ESP-IDF component manager dependencies of the main component.
+## Exact versions for reproducible builds; resolved versions are recorded in dependencies.lock.
+dependencies:
+  idf: ">=6.1"
+  espressif/cjson: "1.7.19~2"
