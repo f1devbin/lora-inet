@@ -176,4 +176,4 @@ CLIENT  локальный брокер: вкл. (10.218.N.1:1883)
 
 ## Лицензия
 
-Пока не выбрана (предложена MIT). Весь код в репозитории оригинальный; сторонние материалы перечислены в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-material).
+[MIT](LICENSE). Весь код в репозитории оригинальный; сторонние материалы перечислены в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-material).

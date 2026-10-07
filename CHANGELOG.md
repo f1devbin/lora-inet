@@ -18,6 +18,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Serial console (`help`, `pass show`, `pass set`, `appass set`, `id`, `reboot`) and `tools/set_password.py`: show or set passwords over USB for boards with a broken display.
 - Optional own first-boot password for private builds (`LGW_DEFAULT_PASS` in git-ignored `src/config_local.h` or `platformio_override.ini`; template `src/config_local.example.h`).
 
+- MIT license.
+
 ### Verified
 - `espressif/mosquitto` 2.0.20~9 builds and runs on ESP-IDF 6.1.0 with Wi-Fi AP+STA (heap figures in docs/MEASUREMENTS.md).
 

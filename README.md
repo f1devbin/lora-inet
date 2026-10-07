@@ -176,4 +176,4 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 
 ## License
 
-Not chosen yet (MIT proposed). All code in this repository is original; third-party material is listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-material).
+[MIT](LICENSE). All code in this repository is original; third-party material is listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-material).
