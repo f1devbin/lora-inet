@@ -82,7 +82,7 @@ First configuration:
 
 Default addresses: SERVER `http://10.218.254.1/`, unregistered CLIENT `http://10.218.253.1/`, registered CLIENT N `http://10.218.N.1/`.
 
-The generated password is created once (first start or factory reset) and stored in NVS; reboots do not change it. Passwords you set (web UI or USB) are stored permanently. For your own builds you can replace the random first-boot password with a fixed one in `src/config_local.h` (template `src/config_local.example.h`) or `platformio_override.ini` — both are git-ignored. It applies when a device starts with empty config (install with `--erase`, or after a factory reset).
+The generated password is created once (first start or factory reset) and stored in NVS; reboots and firmware updates do not change it (settings are migrated between firmware versions, never reset). Passwords you set (web UI or USB) are stored permanently. For your own builds you can replace the random first-boot password with a fixed one in `src/config_local.h` (template `src/config_local.example.h`) or `platformio_override.ini` — both are git-ignored. It applies when a device starts with empty config (install with `--erase`, or after a factory reset).
 
 Factory reset without the web UI: press **RESET 5 times**, each time within 10 s after the board starts. Note: flashing and opening a serial monitor also reset the board; five such resets in quick succession trigger the factory reset too.
 
@@ -132,6 +132,7 @@ The +20 dBm mode of the SX1278 is limited to 1 % duty cycle by its datasheet; th
 - First HTTPS connection to a new host takes several seconds (TLS handshake is 3–6 KB).
 - Phones generate background traffic; the CLIENT will mark its Wi-Fi as metered.
 - Config and keys are stored in NVS without flash encryption: physical access to the board means access to the secrets.
+- Build: the ESP-IDF port of Mosquitto (planned for the CLIENT's local broker) is compiled with `-Wno-error`, because the upstream source redefines `_GNU_SOURCE` and fails under ESP-IDF's warnings-as-errors. Only that component is affected; our code keeps `-Werror`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#mqtt-components-planned).
 
 ## Roadmap
 
@@ -158,6 +159,7 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — over-the-air frame format, relaying, data channel
 - [docs/HARDWARE.md](docs/HARDWARE.md) — board, pins, revisions
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measured results
+- [docs/TESTPLAN.md](docs/TESTPLAN.md) — host tests, config migration rules, OTA rollback checks
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## FAQ / troubleshooting

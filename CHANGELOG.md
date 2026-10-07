@@ -20,10 +20,17 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - MIT license.
 
+- Config versioning with a migration chain (v1 → v2 → v3), `blob_prev` for OTA rollback and version-independent core keys for salvage; host unit tests (`make -C tests/host`).
+- OTA self-check: a pending image is confirmed only after 30 s with config, crypto, radio, AP, web and heap checks passing; otherwise rollback.
+- Config v3: `setup_done` (first-run wizard), device `name`.
+- docs/TESTPLAN.md.
+
 ### Verified
+- Config migration v2 → v3 on both boards, passwords and settings kept.
 - `espressif/mosquitto` 2.0.20~9 builds and runs on ESP-IDF 6.1.0 with Wi-Fi AP+STA (heap figures in docs/MEASUREMENTS.md).
 
 ### Changed
-- ESP-IDF 6.1.0 pinned explicitly (`framework-espidf 4.60100.0`); config blob version 2 (stored first-boot password up to 32 characters) — existing config is reset to defaults once.
+- ESP-IDF 6.1.0 pinned explicitly (`framework-espidf 4.60100.0`).
+- Config blob version 2 (stored first-boot password up to 32 characters). Note: this step still reset the config once (before the migration rule existed); from v3 on, versions are migrated.
 - Tools: `tools/backup_flash.sh` (verified full-flash backup), `tools/flash.sh` (flash the build output with esptool), `tools/serial_log.py` (timed serial capture with reset).
 - Documentation: README (en/ru), architecture, protocol v1 draft (incl. relaying and the MQTT data channel), hardware, measurements.

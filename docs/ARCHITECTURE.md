@@ -51,7 +51,9 @@ Chosen to avoid typical home LANs (192.168.x.0/24), Docker, libvirt, k3s and CGN
 | Path | Responsibility |
 |------|----------------|
 | `src/main.c` | boot sequence, status task (OLED, LED, WebSocket push), startup log |
-| `src/app/config.*` | persistent configuration (one NVS blob), device ID, web password (PBKDF2-HMAC-SHA256) |
+| `src/app/config.*` | persistent configuration (NVS blob + core keys), device ID, web password (PBKDF2-HMAC-SHA256) |
+| `src/app/config_migrate.*`, `config_layouts.h` | versioned blob encoding, frozen old layouts, migration chain (host-tested) |
+| `src/app/health.*` | post-OTA self-check, confirm or roll back the image |
 | `src/app/boot_guard.*` | factory reset by 5 quick power-on/EN resets (NVS counter) |
 | `src/app/status.*` | status snapshot and JSON |
 | `src/app/console.*` | serial console on UART0: `help`, `pass show`, `pass set`, `appass set`, `id`, `reboot` |
@@ -73,15 +75,23 @@ Feasibility test on ESP-IDF 6.1.0 (2026-10-07, see [MEASUREMENTS.md](MEASUREMENT
 
 PicoMQTT was evaluated and rejected: it is an Arduino library (needs the Arduino core, this project is plain ESP-IDF) and supports QoS 0 only.
 
+## Configuration storage
+
+One NVS blob (`cfg/blob`) with a versioned header, migrated in a chain on load (v1 → v2 → v3 …), plus a pre-migration copy (`cfg/blob_prev`) for OTA rollbacks and version-independent critical keys (`core/*`) for salvage. Details and rules: [TESTPLAN.md](TESTPLAN.md#config-migration-rules).
+
+## OTA safety
+
+Rollback is enabled in the bootloader. A new image is confirmed only after 30 s of stable operation with all self-check items passing (`src/app/health.c`); otherwise the previous image boots. See [TESTPLAN.md](TESTPLAN.md#self-check-after-ota-rollback).
+
 ## Boot sequence
 
 1. NVS init, device ID from the base eFuse MAC.
 2. Boot guard: count quick power-on/EN resets; 5 → erase config.
-3. Load config (first boot: generate AP/web password, store defaults).
+3. Load config: migrate older versions, fall back to `blob_prev` (rollback) or core keys (salvage); first boot generates the AP/web password and stores defaults.
 4. LED/ADC, OLED (optional).
 5. Radio init + configure + register read-back. Failure is reported but does **not** stop boot.
 6. Wi-Fi: AP is always started (failsafe); SERVER also starts STA with backoff 1–30 s.
-7. Web server, startup log, rollback mark (OTA), status task.
+7. Web server, serial console, startup log, OTA self-check (`health`), status task.
 
 ## FreeRTOS tasks
 
@@ -91,6 +101,7 @@ PicoMQTT was evaluated and rejected: it is an Arduino library (needs the Arduino
 | `status` | 3 | 4096 | 1 Hz: status collect, OLED, LED, WebSocket broadcast |
 | `httpd` | 5 | 8192 | ESP-IDF HTTP server; PBKDF2 runs here |
 | `console` | 2 | 3584 | serial console (UART0 RX) |
+| `health` | 2 | 3072 | only on a pending OTA image: self-check after 30 s, then exits |
 | ESP-IDF Wi-Fi / lwIP / esp_timer | system | — | |
 | `radio` *(planned)* | 10 | 4096 | owns SPI + DIO0 IRQ, TX/RX state machine |
 | `link` *(planned)* | 8 | 4096 | priority queues, ARQ, fragmentation, polling, relay |
