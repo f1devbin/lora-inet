@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRa Gateway</title>
+<style>
+:root{--bg:#000;--panel:#101010;--fg:#fff;--label:#ffe14d;--accent:#ffe14d;--ok:#5cff8a;--warn:#ffb340;--bad:#ff6b6b;--line:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:20px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 16px;border-bottom:2px solid var(--line)}
+header h1{font-size:24px;margin:0;flex:1 1 auto}
+nav{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;border-bottom:2px solid var(--line)}
+main{padding:16px;max-width:900px;margin:0 auto}
+button,select,input{font:inherit;color:var(--fg);background:var(--bg);border:2px solid var(--line);border-radius:8px;padding:10px 14px;min-height:48px}
+button{background:var(--accent);color:#000;font-weight:700;cursor:pointer;border-color:var(--accent)}
+button.nav{background:var(--bg);color:var(--fg);border-color:var(--line)}
+button.nav.on{background:var(--fg);color:#000}
+button.danger{background:var(--bad);border-color:var(--bad)}
+button.small{min-height:40px;padding:6px 12px}
+button:disabled{opacity:.55;cursor:default}
+input[type=checkbox]{width:28px;height:28px;min-height:0;vertical-align:middle}
+input,select{width:100%}
+label{display:block;color:var(--label);font-weight:700;margin:14px 0 6px}
+label.inline{display:flex;align-items:center;gap:10px}
+.card{background:var(--panel);border:2px solid var(--line);border-radius:10px;padding:14px 16px;margin:0 0 16px}
+.card h2{margin:0 0 10px;font-size:22px;color:var(--label)}
+.kv{display:grid;grid-template-columns:minmax(120px,40%) 1fr;gap:6px 14px}
+.kv .k{color:var(--label);font-weight:700}
+.kv .v{font-weight:700;word-break:break-all}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.banner{border:3px solid var(--warn);color:var(--warn);font-weight:700;padding:12px;border-radius:10px;margin:0 0 16px}
+.msg{font-weight:700;margin-top:12px;min-height:1.4em}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.hidden{display:none!important}
+.note{color:var(--fg);border-left:4px solid var(--label);padding-left:10px}
+code{font-size:18px;word-break:break-all}
+#login{max-width:420px;margin:40px auto}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">LoRa Gateway</h1>
+  <select id="lang" aria-label="Language" style="width:auto"><option value="en">EN</option><option value="ru">RU</option></select>
+  <button id="logout" class="small hidden" data-i18n="logout">Log out</button>
+</header>
+
+<div id="login" class="card">
+  <h2 data-i18n="login_title">Log in</h2>
+  <label for="pw" data-i18n="password">Password</label>
+  <input id="pw" type="password" autocomplete="current-password">
+  <div class="row"><button id="loginBtn" data-i18n="login">Log in</button></div>
+  <div class="msg" id="loginMsg"></div>
+  <p class="note" data-i18n="login_hint">First login: the generated password is shown on the device display.</p>
+</div>
+
+<div id="app" class="hidden">
+<nav id="nav"></nav>
+<main>
+  <div id="defBanner" class="banner hidden" data-i18n="default_pw_banner">Default password is in use. Change it on the Security page.</div>
+
+  <section id="p-dashboard">
+    <div class="card"><h2 data-i18n="device">Device</h2><div class="kv" id="dashDevice"></div></div>
+    <div class="card"><h2>Wi-Fi</h2><div class="kv" id="dashWifi"></div></div>
+    <div class="card"><h2>LoRa</h2><div class="kv" id="dashLora"></div></div>
+    <div class="card"><h2 data-i18n="link">Link</h2><div class="kv" id="dashLink"></div></div>
+  </section>
+
+  <section id="p-wifi" class="hidden">
+    <div class="card">
+      <h2 data-i18n="role">Role</h2>
+      <select id="role"><option value="CLIENT">CLIENT</option><option value="SERVER">SERVER</option></select>
+      <p class="note" data-i18n="role_hint">SERVER connects to your router and provides Internet. CLIENT has no Internet of its own and serves Wi-Fi users over LoRa.</p>
+    </div>
+    <div class="card" id="uplinkCard">
+      <h2 data-i18n="uplink">Uplink (router)</h2>
+      <label for="staSsid">SSID</label>
+      <input id="staSsid" maxlength="32" autocomplete="off">
+      <div class="row"><button id="scanBtn" class="small" data-i18n="scan">Scan networks</button></div>
+      <select id="scanList" class="hidden" style="margin-top:10px"></select>
+      <label for="staPass" data-i18n="password">Password</label>
+      <input id="staPass" type="password" maxlength="64" autocomplete="new-password">
+      <p class="note" id="staPassNote"></p>
+      <label class="inline"><input id="staOpen" type="checkbox"><span data-i18n="open_net">Open network (no password)</span></label>
+    </div>
+    <div class="card">
+      <h2 data-i18n="ap">Access point</h2>
+      <label for="apSsid">SSID</label>
+      <input id="apSsid" maxlength="32">
+      <label for="apPass" data-i18n="ap_pass">Password (8–63 chars, empty = keep)</label>
+      <input id="apPass" type="password" maxlength="63" autocomplete="new-password">
+      <label for="apCh" data-i18n="channel">Channel</label>
+      <select id="apCh"></select>
+      <p class="note" data-i18n="ch_hint">In SERVER role the AP follows the router channel automatically.</p>
+      <label for="apMax" data-i18n="max_clients">Max Wi-Fi clients</label>
+      <select id="apMax"></select>
+    </div>
+    <div class="row"><button id="wifiSave" data-i18n="save_reboot">Save and reboot</button></div>
+    <div class="msg" id="wifiMsg"></div>
+  </section>
+
+  <section id="p-lora" class="hidden">
+    <div class="card">
+      <h2 data-i18n="profile">Profile</h2>
+      <select id="profile"><option>FAST</option><option>BALANCED</option><option>RANGE</option><option>CUSTOM</option></select>
+      <label for="freq" data-i18n="freq">Frequency, MHz</label>
+      <input id="freq" type="number" step="0.001" min="410" max="525">
+      <label for="sf">SF</label>
+      <select id="sf"></select>
+      <label for="bw" data-i18n="bw">Bandwidth, kHz</label>
+      <select id="bw"><option value="62500">62.5</option><option value="125000">125</option><option value="250000">250</option><option value="500000">500</option></select>
+      <label for="cr">CR</label>
+      <select id="cr"><option value="5">4/5</option><option value="6">4/6</option><option value="7">4/7</option><option value="8">4/8</option></select>
+      <label for="pre" data-i18n="preamble">Preamble, symbols</label>
+      <input id="pre" type="number" min="6" max="65535">
+      <label for="sync">Sync word (hex)</label>
+      <input id="sync" maxlength="2">
+    </div>
+    <div class="card">
+      <h2 data-i18n="power">Transmit power</h2>
+      <label for="pwr" data-i18n="power_dbm">Power, dBm (2–17)</label>
+      <select id="pwr"></select>
+      <label class="inline"><input id="hp" type="checkbox"><span data-i18n="high_power">High power +20 dBm (duty cycle forced to 1 %)</span></label>
+      <label for="duty" data-i18n="duty">Duty cycle limit</label>
+      <select id="duty"><option value="0">off</option><option value="1">10 %</option><option value="2">1 %</option></select>
+    </div>
+    <div class="card"><h2 data-i18n="calc">Calculated</h2><div class="kv" id="loraCalc"></div><div id="loraWarn"></div></div>
+    <div class="row"><button id="loraSave" data-i18n="apply">Apply</button></div>
+    <div class="msg" id="loraMsg"></div>
+    <p class="note" data-i18n="lora_sync_note">Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.</p>
+  </section>
+
+  <section id="p-network" class="hidden">
+    <div class="card">
+      <h2 data-i18n="addr_plan">Address plan</h2>
+      <div class="kv">
+        <div class="k" data-i18n="np_tunnel">LoRa tunnel</div><div class="v">10.218.0.0/24</div>
+        <div class="k" data-i18n="np_client">Client N Wi-Fi</div><div class="v">10.218.N.0/24</div>
+        <div class="k" data-i18n="np_unjoined">Unregistered client</div><div class="v">10.218.253.0/24</div>
+        <div class="k" data-i18n="np_server">Server management</div><div class="v">10.218.254.0/24</div>
+      </div>
+    </div>
+    <p class="note" data-i18n="stage_net">DHCP/DNS options (stage 5) and the IP tunnel with NAPT (stage 6) are not implemented yet.</p>
+  </section>
+
+  <section id="p-security" class="hidden">
+    <div class="card">
+      <h2 data-i18n="web_pw">Web password</h2>
+      <label for="pwCur" data-i18n="pw_current">Current password</label>
+      <input id="pwCur" type="password" autocomplete="current-password">
+      <label for="pwNew" data-i18n="pw_new">New password (8–64 chars)</label>
+      <input id="pwNew" type="password" autocomplete="new-password">
+      <label for="pwNew2" data-i18n="pw_repeat">Repeat new password</label>
+      <input id="pwNew2" type="password" autocomplete="new-password">
+      <div class="row"><button id="pwSave" data-i18n="change">Change</button></div>
+      <div class="msg" id="pwMsg"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="netkey">Network key</h2>
+      <div class="kv"><div class="k" data-i18n="fingerprint">Fingerprint</div><div class="v" id="nkFp">—</div></div>
+      <p class="note" data-i18n="netkey_hint">All devices of one network need the same key. Generate it on one device, reveal it and paste it on the others. Compare fingerprints.</p>
+      <div class="row">
+        <button id="nkGen" class="small" data-i18n="generate">Generate</button>
+        <button id="nkShow" class="small" data-i18n="reveal">Reveal</button>
+      </div>
+      <code id="nkHex"></code>
+      <label for="nkIn" data-i18n="netkey_set">Set key (64 hex characters)</label>
+      <input id="nkIn" maxlength="64" autocomplete="off" spellcheck="false">
+      <div class="row"><button id="nkSet" class="small" data-i18n="save">Save</button></div>
+      <div class="msg" id="nkMsg"></div>
+      <p class="note" data-i18n="stage_crypto">Link encryption and the client allowlist are implemented in stage 4.</p>
+    </div>
+  </section>
+
+  <section id="p-diagnostics" class="hidden">
+    <div class="card"><h2 data-i18n="system">System</h2><div class="kv" id="diagSys"></div></div>
+    <div class="card"><h2 data-i18n="radio_chip">Radio chip</h2><div class="kv" id="diagRadio"></div></div>
+    <p class="note" data-i18n="stage_diag">TX/RX counters, ping and link tests appear in stages 2–8.</p>
+  </section>
+
+  <section id="p-system" class="hidden">
+    <div class="card"><h2 data-i18n="firmware">Firmware</h2><div class="kv" id="sysFw"></div>
+      <p class="note" data-i18n="stage_ota">Firmware upload (OTA) is implemented in stage 10.</p></div>
+    <div class="card">
+      <h2 data-i18n="actions">Actions</h2>
+      <div class="row"><button id="rebootBtn" data-i18n="reboot">Reboot</button></div>
+      <label for="frIn" data-i18n="fr_label">Factory reset: type RESET</label>
+      <input id="frIn" autocomplete="off">
+      <div class="row"><button id="frBtn" class="danger" data-i18n="factory_reset">Factory reset</button></div>
+      <p class="note" data-i18n="fr_hint">Also possible without the web UI: press RESET 5 times, each within 10 s after start.</p>
+      <div class="msg" id="sysMsg"></div>
+    </div>
+  </section>
+</main>
+</div>
+
+<script>
+"use strict";
+const I18N = {
+  en: {
+    logout:"Log out", login_title:"Log in", password:"Password", login:"Log in",
+    login_hint:"First login: the generated password is shown on the device display.",
+    default_pw_banner:"Default password is in use. Change it on the Security page.",
+    device:"Device", link:"Link", role:"Role",
+    role_hint:"SERVER connects to your router and provides Internet. CLIENT has no Internet of its own and serves Wi-Fi users over LoRa.",
+    uplink:"Uplink (router)", scan:"Scan networks", open_net:"Open network (no password)",
+    ap:"Access point", ap_pass:"Password (8–63 chars, empty = keep)", channel:"Channel",
+    ch_hint:"In SERVER role the AP follows the router channel automatically.", max_clients:"Max Wi-Fi clients",
+    save_reboot:"Save and reboot", profile:"Profile", freq:"Frequency, MHz", bw:"Bandwidth, kHz",
+    preamble:"Preamble, symbols", power:"Transmit power", power_dbm:"Power, dBm (2–17)",
+    high_power:"High power +20 dBm (duty cycle forced to 1 %)", duty:"Duty cycle limit", calc:"Calculated",
+    apply:"Apply", lora_sync_note:"Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.",
+    addr_plan:"Address plan", np_tunnel:"LoRa tunnel", np_client:"Client N Wi-Fi", np_unjoined:"Unregistered client", np_server:"Server management",
+    stage_net:"DHCP/DNS options (stage 5) and the IP tunnel with NAPT (stage 6) are not implemented yet.",
+    web_pw:"Web password", pw_current:"Current password", pw_new:"New password (8–64 chars)", pw_repeat:"Repeat new password", change:"Change",
+    netkey:"Network key", fingerprint:"Fingerprint",
+    netkey_hint:"All devices of one network need the same key. Generate it on one device, reveal it and paste it on the others. Compare fingerprints.",
+    generate:"Generate", reveal:"Reveal", netkey_set:"Set key (64 hex characters)", save:"Save",
+    stage_crypto:"Link encryption and the client allowlist are implemented in stage 4.",
+    system:"System", radio_chip:"Radio chip", stage_diag:"TX/RX counters, ping and link tests appear in stages 2–8.",
+    firmware:"Firmware", stage_ota:"Firmware upload (OTA) is implemented in stage 10.", actions:"Actions", reboot:"Reboot",
+    fr_label:"Factory reset: type RESET", factory_reset:"Factory reset",
+    fr_hint:"Also possible without the web UI: press RESET 5 times, each within 10 s after start.",
+    nav_dashboard:"Dashboard", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Network", nav_security:"Security", nav_diagnostics:"Diagnostics", nav_system:"System",
+    k_id:"Device ID", k_mac:"MAC", k_role:"Role", k_fw:"Firmware", k_uptime:"Uptime", k_battery:"Battery", k_heap:"Free heap",
+    k_ap:"AP", k_ap_ip:"Web address", k_clients:"Wi-Fi clients", k_ap_ch:"AP channel", k_uplink:"Uplink", k_uplink_ip:"Uplink IP", k_gw:"Gateway", k_rssi:"Uplink RSSI",
+    k_radio:"Radio", k_profile:"Profile", k_freq:"Frequency", k_mod:"Modulation", k_power:"Power", k_duty:"Duty limit", k_raw:"Raw LoRa bitrate", k_air:"Airtime 255 B", k_air40:"Airtime 40 B",
+    k_thr:"Application throughput", k_state:"State", k_reset:"Last reset", k_heap_min:"Min free heap", k_heap_big:"Largest block",
+    k_ver:"RegVersion", k_cfg:"Configured", k_freq_set:"Programmed frequency", k_err:"Last error",
+    no_data:"no data", not_found:"NOT FOUND", ok:"OK", failed:"FAILED", yes:"yes", no:"no", stage2:"from stage 8",
+    sta_off:"off", sta_connecting:"connecting…", sta_connected:"connected", sta_failed:"failed, retrying",
+    saved:"Saved.", saved_reboot:"Saved. Rebooting… reconnect to the access point.", pw_mismatch:"Passwords do not match.",
+    pw_changed:"Password changed. Log in again.", confirm_reboot:"Reboot the device?", rebooting:"Rebooting…",
+    fr_done:"Factory reset done. Rebooting with a new generated password (see display).",
+    pass_set:"A password is stored. Leave empty to keep it.", pass_none:"No password stored.",
+    scanning:"Scanning…", choose_net:"— choose a network —", reveal_prompt:"Enter the web password to reveal the key",
+    w_band:"Frequency/bandwidth leave 433.05–434.79 MHz. Legality is your responsibility.",
+    w_power:"Above 10 dBm (10 mW). Check the rules for your country.",
+    w_hp:"+20 dBm: SX1278 datasheet limits this mode to 1 % duty cycle. Duty limit 1 % is enforced.",
+    disconnected:"Live updates lost, reconnecting…"
+  },
+  ru: {
+    logout:"Выйти", login_title:"Вход", password:"Пароль", login:"Войти",
+    login_hint:"Первый вход: сгенерированный пароль показан на дисплее устройства.",
+    default_pw_banner:"Используется пароль по умолчанию. Смените его на странице «Безопасность».",
+    device:"Устройство", link:"Канал", role:"Роль",
+    role_hint:"SERVER подключается к роутеру и даёт интернет. CLIENT своего интернета не имеет и раздаёт его Wi-Fi-клиентам через LoRa.",
+    uplink:"Подключение к роутеру", scan:"Найти сети", open_net:"Открытая сеть (без пароля)",
+    ap:"Точка доступа", ap_pass:"Пароль (8–63 символа, пусто = не менять)", channel:"Канал",
+    ch_hint:"В роли SERVER точка доступа автоматически работает на канале роутера.", max_clients:"Макс. Wi-Fi-клиентов",
+    save_reboot:"Сохранить и перезагрузить", profile:"Профиль", freq:"Частота, МГц", bw:"Полоса, кГц",
+    preamble:"Преамбула, символов", power:"Мощность передатчика", power_dbm:"Мощность, dBm (2–17)",
+    high_power:"Высокая мощность +20 dBm (скважность принудительно 1 %)", duty:"Ограничение скважности", calc:"Расчёт",
+    apply:"Применить", lora_sync_note:"Настройки на обоих устройствах должны совпадать. С этапа 2 смена согласуется по эфиру с автоматическим откатом.",
+    addr_plan:"Адресация", np_tunnel:"LoRa-туннель", np_client:"Wi-Fi клиента N", np_unjoined:"Незарегистрированный клиент", np_server:"Управление сервером",
+    stage_net:"Параметры DHCP/DNS (этап 5) и IP-туннель с NAPT (этап 6) ещё не реализованы.",
+    web_pw:"Пароль веб-интерфейса", pw_current:"Текущий пароль", pw_new:"Новый пароль (8–64 символа)", pw_repeat:"Повторите новый пароль", change:"Сменить",
+    netkey:"Ключ сети", fingerprint:"Отпечаток",
+    netkey_hint:"У всех устройств одной сети ключ должен совпадать. Сгенерируйте его на одном устройстве, откройте и вставьте на остальных. Сверьте отпечатки.",
+    generate:"Сгенерировать", reveal:"Показать", netkey_set:"Задать ключ (64 hex-символа)", save:"Сохранить",
+    stage_crypto:"Шифрование канала и allowlist клиентов — этап 4.",
+    system:"Система", radio_chip:"Радиомодуль", stage_diag:"Счётчики TX/RX, ping и тесты канала появятся на этапах 2–8.",
+    firmware:"Прошивка", stage_ota:"Загрузка прошивки (OTA) — этап 10.", actions:"Действия", reboot:"Перезагрузить",
+    fr_label:"Сброс к заводским: введите RESET", factory_reset:"Сброс к заводским",
+    fr_hint:"Без веб-интерфейса: нажмите RESET 5 раз, каждый раз в течение 10 с после старта.",
+    nav_dashboard:"Обзор", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Сеть", nav_security:"Безопасность", nav_diagnostics:"Диагностика", nav_system:"Система",
+    k_id:"ID устройства", k_mac:"MAC", k_role:"Роль", k_fw:"Прошивка", k_uptime:"Время работы", k_battery:"Батарея", k_heap:"Свободно RAM",
+    k_ap:"Точка доступа", k_ap_ip:"Адрес веб", k_clients:"Wi-Fi-клиенты", k_ap_ch:"Канал AP", k_uplink:"Роутер", k_uplink_ip:"IP от роутера", k_gw:"Шлюз", k_rssi:"RSSI роутера",
+    k_radio:"Радио", k_profile:"Профиль", k_freq:"Частота", k_mod:"Модуляция", k_power:"Мощность", k_duty:"Лимит скважности", k_raw:"Raw LoRa bitrate", k_air:"Время в эфире 255 B", k_air40:"Время в эфире 40 B",
+    k_thr:"Application throughput", k_state:"Состояние", k_reset:"Причина сброса", k_heap_min:"Минимум свободной RAM", k_heap_big:"Крупнейший блок",
+    k_ver:"RegVersion", k_cfg:"Настроен", k_freq_set:"Запрограммированная частота", k_err:"Последняя ошибка",
+    no_data:"нет данных", not_found:"НЕ НАЙДЕН", ok:"OK", failed:"ОШИБКА", yes:"да", no:"нет", stage2:"с этапа 8",
+    sta_off:"выкл.", sta_connecting:"подключение…", sta_connected:"подключено", sta_failed:"ошибка, повтор",
+    saved:"Сохранено.", saved_reboot:"Сохранено. Перезагрузка… переподключитесь к точке доступа.", pw_mismatch:"Пароли не совпадают.",
+    pw_changed:"Пароль изменён. Войдите заново.", confirm_reboot:"Перезагрузить устройство?", rebooting:"Перезагрузка…",
+    fr_done:"Сброс выполнен. Перезагрузка с новым сгенерированным паролем (см. дисплей).",
+    pass_set:"Пароль сохранён. Оставьте пустым, чтобы не менять.", pass_none:"Пароль не задан.",
+    scanning:"Поиск…", choose_net:"— выберите сеть —", reveal_prompt:"Введите пароль веб-интерфейса, чтобы показать ключ",
+    w_band:"Частота/полоса выходят за 433,05–434,79 МГц. Законность — ваша ответственность.",
+    w_power:"Больше 10 dBm (10 мВт). Проверьте правила своей страны.",
+    w_hp:"+20 dBm: по datasheet SX1278 этот режим ограничен скважностью 1 %. Лимит 1 % включён принудительно.",
+    disconnected:"Нет живых данных, переподключение…"
+  }
+};
+
+const $ = id => document.getElementById(id);
+const PAGES = ["dashboard","wifi","lora","network","security","diagnostics","system"];
+let lang = "en", cfg = null, last = null, ws = null, wsTimer = null;
+
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+function t(k) { return (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k; }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
+  buildNav();
+  if (last) render(last);
+  if (cfg) fillForms();
+}
+
+function buildNav() {
+  const cur = (location.hash || "#dashboard").slice(1);
+  $("nav").innerHTML = PAGES.map(p => `<button class="nav${p === cur ? " on" : ""}" data-p="${p}">${esc(t("nav_" + p))}</button>`).join("");
+  $("nav").querySelectorAll("button").forEach(b => b.onclick = () => { location.hash = b.dataset.p; });
+}
+
+function showPage() {
+  let cur = (location.hash || "#dashboard").slice(1);
+  if (!PAGES.includes(cur)) cur = "dashboard";
+  PAGES.forEach(p => $("p-" + p).classList.toggle("hidden", p !== cur));
+  buildNav();
+}
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (r.status === 401) { showLogin(); throw new Error(t("login_title")); }
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+
+function msg(id, text, cls) { const el = $(id); el.textContent = text; el.className = "msg " + (cls || ""); }
+
+function kv(id, rows) {
+  $(id).innerHTML = rows.map(([k, v, cls]) => `<div class="k">${esc(t(k))}</div><div class="v ${cls || ""}">${esc(v)}</div>`).join("");
+}
+
+function fmtUptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + "d " : "") + String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+function fmtBps(b) { return b >= 1000 ? (b / 1000).toFixed(2) + " kbit/s" : b + " bit/s"; }
+function fmtMHz(hz) { return (hz / 1e6).toFixed(3) + " MHz"; }
+
+// LoRa airtime, Semtech AN1200.13 (explicit header, CRC on) — mirrors firmware lora_params.c
+function airtimeMs(sf, bw, cr, pre, len) {
+  const tsym = Math.pow(2, sf) / bw * 1000;
+  const de = tsym > 16 ? 1 : 0;
+  const n = 8 + Math.max(Math.ceil((8 * len - 4 * sf + 28 + 16) / (4 * (sf - 2 * de))) * cr, 0);
+  return (pre + 4.25) * tsym + n * tsym;
+}
+function rawBps(sf, bw, cr) { return Math.floor(sf * bw * 4 / (Math.pow(2, sf) * cr)); }
+
+function render(s) {
+  last = s;
+  $("title").textContent = "LoRa Gateway · " + s.role + " · " + s.id.slice(-4);
+  $("defBanner").classList.toggle("hidden", !s.pass_default);
+  const bat = s.bat_mv >= 2500 && s.bat_mv < 4300 ? (s.bat_mv / 1000).toFixed(2) + " V" : t("no_data");
+  kv("dashDevice", [["k_id", s.id], ["k_role", s.role], ["k_fw", s.fw], ["k_uptime", fmtUptime(s.uptime_s)],
+                    ["k_battery", bat], ["k_heap", Math.round(s.heap_free / 1024) + " KB"]]);
+  const w = s.wifi, staCls = { connected: "ok", connecting: "warn", failed: "bad", off: "" }[w.sta_state];
+  const wifiRows = [["k_ap", w.ap_ssid], ["k_ap_ip", "http://" + w.ap_ip + "/"], ["k_clients", String(w.ap_clients)], ["k_ap_ch", String(w.ap_channel)]];
+  if (s.role === "SERVER") {
+    wifiRows.push(["k_uplink", (w.sta_ssid || "—") + " · " + t("sta_" + w.sta_state), staCls]);
+    if (w.sta_state === "connected") wifiRows.push(["k_uplink_ip", w.sta_ip], ["k_gw", w.sta_gw], ["k_rssi", w.sta_rssi + " dBm"]);
+  }
+  kv("dashWifi", wifiRows);
+  const l = s.lora;
+  if (!l.present) {
+    kv("dashLora", [["k_radio", t("not_found"), "bad"]]);
+  } else {
+    kv("dashLora", [["k_radio", "SX127x · " + (l.configured ? t("ok") : t("failed")), l.configured ? "ok" : "bad"],
+      ["k_profile", l.profile], ["k_freq", fmtMHz(l.freq_hz)],
+      ["k_mod", "SF" + l.sf + " · " + (l.bw_hz / 1000) + " kHz · CR 4/" + l.cr],
+      ["k_power", l.power_dbm + " dBm" + (l.high_power ? " (HIGH)" : "")], ["k_duty", l.duty_limit],
+      ["k_raw", l.raw_bps ? fmtBps(l.raw_bps) : "—"], ["k_air", l.airtime_255_ms ? l.airtime_255_ms.toFixed(1) + " ms" : "—"],
+      ["k_thr", t("stage2")]]);
+  }
+  kv("dashLink", [["k_state", s.link.state]]);
+  kv("diagSys", [["k_reset", s.reset_reason], ["k_uptime", fmtUptime(s.uptime_s)], ["k_heap", s.heap_free + " B"],
+                 ["k_heap_min", s.heap_min + " B"], ["k_heap_big", s.heap_largest + " B"], ["k_mac", s.mac]]);
+  kv("diagRadio", [["k_radio", l.present ? "SX127x" : t("not_found"), l.present ? "ok" : "bad"],
+    ["k_ver", "0x" + l.version.toString(16).toUpperCase().padStart(2, "0")], ["k_cfg", l.configured ? t("yes") : t("no"), l.configured ? "ok" : "bad"],
+    ["k_freq_set", l.freq_hz_set ? (l.freq_hz_set / 1e6).toFixed(6) + " MHz" : "—"], ["k_err", l.error || "—"]]);
+  kv("sysFw", [["k_fw", s.fw], ["k_id", s.id], ["k_role", s.role]]);
+  $("uplinkCard").classList.toggle("hidden", $("role").value !== "SERVER");
+}
+
+function opts(sel, list, val) { $(sel).innerHTML = list.map(([v, txt]) => `<option value="${v}">${esc(txt)}</option>`).join(""); if (val !== undefined) $(sel).value = String(val); }
+
+function fillForms() {
+  const w = cfg.wifi, l = cfg.lora;
+  $("role").value = cfg.role;
+  $("staSsid").value = w.sta_ssid;
+  $("staPass").value = ""; $("staOpen").checked = false;
+  $("staPassNote").textContent = w.sta_pass_set ? t("pass_set") : t("pass_none");
+  $("apSsid").value = w.ap_ssid; $("apPass").value = "";
+  opts("apCh", Array.from({ length: 13 }, (_, i) => [i + 1, String(i + 1)]), w.ap_channel);
+  opts("apMax", Array.from({ length: 8 }, (_, i) => [i + 1, String(i + 1)]), w.ap_max_conn);
+  $("uplinkCard").classList.toggle("hidden", cfg.role !== "SERVER");
+
+  $("profile").value = l.profile;
+  $("freq").value = (l.freq_hz / 1e6).toFixed(3);
+  opts("sf", [7, 8, 9, 10, 11, 12].map(v => [v, "SF" + v]), l.sf);
+  $("bw").value = String(l.bw_hz); $("cr").value = String(l.cr); $("pre").value = l.preamble;
+  $("sync").value = l.sync_word.toString(16).toUpperCase().padStart(2, "0");
+  opts("pwr", Array.from({ length: 16 }, (_, i) => [i + 2, (i + 2) + " dBm"]), Math.min(l.power_dbm, 17));
+  $("hp").checked = l.high_power; $("duty").value = String(l.duty_limit);
+  $("nkFp").textContent = cfg.security.net_key_set ? cfg.security.net_key_fp : "—";
+  loraFormState();
+}
+
+const PRESETS = { FAST: [7, 500000, 5, 8], BALANCED: [8, 250000, 5, 8], RANGE: [10, 125000, 5, 8] };
+
+function loraFormState() {
+  const p = $("profile").value, custom = p === "CUSTOM";
+  if (!custom) { const [sf, bw, cr, pre] = PRESETS[p]; $("sf").value = sf; $("bw").value = bw; $("cr").value = cr; $("pre").value = pre; }
+  ["sf", "bw", "cr", "pre"].forEach(id => $(id).disabled = !custom);
+  const hp = $("hp").checked;
+  $("pwr").disabled = hp; $("duty").disabled = hp;
+  if (hp) $("duty").value = "2";
+  const sf = +$("sf").value, bw = +$("bw").value, cr = +$("cr").value, pre = +$("pre").value, f = parseFloat($("freq").value) * 1e6;
+  kv("loraCalc", [["k_raw", fmtBps(rawBps(sf, bw, cr))], ["k_air", airtimeMs(sf, bw, cr, pre, 255).toFixed(1) + " ms"],
+                  ["k_air40", airtimeMs(sf, bw, cr, pre, 40).toFixed(1) + " ms"]]);
+  const warns = [];
+  if (f - bw / 2 < 433.05e6 || f + bw / 2 > 434.79e6) warns.push(t("w_band"));
+  if (hp) warns.push(t("w_hp")); else if (+$("pwr").value > 10) warns.push(t("w_power"));
+  $("loraWarn").innerHTML = warns.map(x => `<p class="warn" style="font-weight:700">${esc(x)}</p>`).join("");
+}
+
+async function loadConfig() { cfg = await api("/api/config"); fillForms(); }
+
+function connectWs() {
+  if (ws) return;
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onmessage = e => { try { render(JSON.parse(e.data)); } catch (x) {} };
+  ws.onclose = () => { ws = null; if (!$("app").classList.contains("hidden")) { clearTimeout(wsTimer); wsTimer = setTimeout(poll, 3000); } };
+}
+async function poll() { try { render(await api("/api/status")); connectWs(); } catch (e) { wsTimer = setTimeout(poll, 3000); } }
+
+function showLogin() {
+  $("app").classList.add("hidden"); $("logout").classList.add("hidden"); $("login").classList.remove("hidden");
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  clearTimeout(wsTimer);
+  $("pw").focus();
+}
+async function showApp() {
+  $("login").classList.add("hidden"); $("app").classList.remove("hidden"); $("logout").classList.remove("hidden");
+  showPage();
+  await loadConfig();
+  await poll();
+}
+
+async function doLogin() {
+  try { await api("/api/login", { password: $("pw").value }); $("pw").value = ""; msg("loginMsg", ""); await showApp(); }
+  catch (e) { msg("loginMsg", e.message, "bad"); }
+}
+
+function bind() {
+  $("lang").onchange = () => { lang = $("lang").value; store("lang", lang); applyLang(); };
+  $("loginBtn").onclick = doLogin;
+  $("pw").onkeydown = e => { if (e.key === "Enter") doLogin(); };
+  $("logout").onclick = async () => { try { await api("/api/logout", {}); } catch (e) {} showLogin(); };
+  window.onhashchange = showPage;
+  $("role").onchange = () => $("uplinkCard").classList.toggle("hidden", $("role").value !== "SERVER");
+
+  $("scanBtn").onclick = async () => {
+    const b = $("scanBtn"); b.disabled = true; msg("wifiMsg", t("scanning"));
+    try {
+      const r = await api("/api/wifi/scan");
+      const nets = r.networks.filter(n => n.ssid).sort((a, b) => b.rssi - a.rssi);
+      $("scanList").innerHTML = `<option value="">${esc(t("choose_net"))}</option>` +
+        nets.map(n => `<option value="${esc(n.ssid)}">${esc(n.ssid)} · ${n.rssi} dBm · ch ${n.channel}${n.secure ? "" : " · open"}</option>`).join("");
+      $("scanList").classList.remove("hidden"); msg("wifiMsg", "");
+    } catch (e) { msg("wifiMsg", e.message, "bad"); }
+    b.disabled = false;
+  };
+  $("scanList").onchange = () => { if ($("scanList").value) $("staSsid").value = $("scanList").value; };
+
+  $("wifiSave").onclick = async () => {
+    const body = { role: $("role").value, ap_ssid: $("apSsid").value.trim(), ap_channel: +$("apCh").value, ap_max_conn: +$("apMax").value };
+    if (body.role === "SERVER") {
+      body.sta_ssid = $("staSsid").value.trim();
+      if ($("staOpen").checked) body.sta_pass = ""; else if ($("staPass").value) body.sta_pass = $("staPass").value;
+    }
+    if ($("apPass").value) body.ap_pass = $("apPass").value;
+    try { await api("/api/config/wifi", body); await api("/api/system/reboot", {}); msg("wifiMsg", t("saved_reboot"), "ok"); }
+    catch (e) { msg("wifiMsg", e.message, "bad"); }
+  };
+
+  ["profile", "sf", "bw", "cr", "pre", "freq", "pwr", "hp", "duty"].forEach(id => $(id).addEventListener("input", loraFormState));
+  $("profile").onchange = loraFormState;
+  $("loraSave").onclick = async () => {
+    const sync = parseInt($("sync").value, 16);
+    const body = { profile: $("profile").value, freq_hz: Math.round(parseFloat($("freq").value) * 1e6), sync_word: isNaN(sync) ? -1 : sync,
+                   power_dbm: +$("pwr").value, high_power: $("hp").checked, duty_limit: +$("duty").value };
+    if (body.profile === "CUSTOM") Object.assign(body, { sf: +$("sf").value, bw_hz: +$("bw").value, cr: +$("cr").value, preamble: +$("pre").value });
+    try { await api("/api/config/lora", body); msg("loraMsg", t("saved"), "ok"); await loadConfig(); }
+    catch (e) { msg("loraMsg", e.message, "bad"); }
+  };
+
+  $("pwSave").onclick = async () => {
+    if ($("pwNew").value !== $("pwNew2").value) return msg("pwMsg", t("pw_mismatch"), "bad");
+    try { await api("/api/security/password", { current: $("pwCur").value, new: $("pwNew").value });
+          ["pwCur", "pwNew", "pwNew2"].forEach(i => $(i).value = ""); alert(t("pw_changed")); showLogin(); }
+    catch (e) { msg("pwMsg", e.message, "bad"); }
+  };
+  $("nkGen").onclick = async () => {
+    try { const r = await api("/api/security/netkey", { action: "generate" }); $("nkFp").textContent = r.net_key_fp; $("nkHex").textContent = ""; msg("nkMsg", t("saved"), "ok"); }
+    catch (e) { msg("nkMsg", e.message, "bad"); }
+  };
+  $("nkShow").onclick = async () => {
+    const pw = prompt(t("reveal_prompt")); if (!pw) return;
+    try { const r = await api("/api/security/netkey/show", { password: pw }); $("nkHex").textContent = r.key_hex; msg("nkMsg", ""); }
+    catch (e) { msg("nkMsg", e.message, "bad"); }
+  };
+  $("nkSet").onclick = async () => {
+    try { const r = await api("/api/security/netkey", { key_hex: $("nkIn").value.trim() }); $("nkIn").value = ""; $("nkFp").textContent = r.net_key_fp; msg("nkMsg", t("saved"), "ok"); }
+    catch (e) { msg("nkMsg", e.message, "bad"); }
+  };
+
+  $("rebootBtn").onclick = async () => {
+    if (!confirm(t("confirm_reboot"))) return;
+    try { await api("/api/system/reboot", {}); msg("sysMsg", t("rebooting"), "ok"); } catch (e) { msg("sysMsg", e.message, "bad"); }
+  };
+  $("frBtn").onclick = async () => {
+    try { await api("/api/system/factory-reset", { confirm: $("frIn").value.trim() }); msg("sysMsg", t("fr_done"), "warn"); }
+    catch (e) { msg("sysMsg", e.message, "bad"); }
+  };
+}
+
+(async function init() {
+  lang = store("lang") || ((navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en");
+  $("lang").value = lang;
+  bind();
+  applyLang();
+  try { await api("/api/config"); await showApp(); } catch (e) { showLogin(); }
+})();
+</script>
+</body>
+</html>
