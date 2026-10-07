@@ -4,12 +4,12 @@
 #include "app/boot_guard.h"
 #include "app/config.h"
 #include "app/console.h"
+#include "app/health.h"
 #include "app/status.h"
 #include "app/version.h"
 #include "crypto/hash.h"
 #include "esp_log.h"
 #include "esp_netif.h"
-#include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hw/board_io.h"
@@ -31,6 +31,7 @@ static void log_startup(const app_config_t *cfg)
     ESP_LOGI(TAG, "Device ID : %s (base eFuse MAC)", config_device_id());
     ESP_LOGI(TAG, "Role      : %s", cfg->role == ROLE_SERVER ? "SERVER" : "CLIENT");
     ESP_LOGI(TAG, "Reset     : %s", status_reset_reason());
+    ESP_LOGI(TAG, "Config    : %s", config_load_note());
     ESP_LOGI(TAG, "AP        : %s  web http://" IPSTR "/", cfg->ap_ssid, IP2STR(&ap_ip));
     if (cfg->role == ROLE_SERVER) {
         ESP_LOGI(TAG, "STA       : %s", cfg->sta_ssid[0] ? cfg->sta_ssid : "(uplink not configured)");
@@ -137,12 +138,15 @@ static void status_task(void *arg)
 
 void app_main(void)
 {
-    if (crypto_selftest() != ESP_OK) {
+    bool crypto_ok = crypto_selftest() == ESP_OK;
+    if (!crypto_ok) {
         ESP_LOGE(TAG, "crypto self-test FAILED");
     }
+    health_set(HEALTH_CRYPTO, crypto_ok);
     ESP_ERROR_CHECK(config_storage_init());
     bool reset_done = boot_guard_check();
     ESP_ERROR_CHECK(config_load());
+    health_set(HEALTH_CONFIG, true);
     if (reset_done) {
         ESP_LOGW(TAG, "factory defaults loaded after quick-reset sequence");
     }
@@ -158,13 +162,16 @@ void app_main(void)
     config_get(&cfg);
 
     // Radio failure must not block the management AP (failsafe).
-    radio_ctl_init(&cfg);
+    health_set(HEALTH_RADIO, radio_ctl_init(&cfg) == ESP_OK);
 
     ESP_ERROR_CHECK(wifi_mgr_start(&cfg));
+    health_set(HEALTH_WIFI_AP, true);
     status_init();
-    if (web_start() != ESP_OK) {
+    bool web_ok = web_start() == ESP_OK;
+    if (!web_ok) {
         ESP_LOGE(TAG, "web UI failed to start");
     }
+    health_set(HEALTH_WEB, web_ok);
 
     if (console_start() != ESP_OK) {
         ESP_LOGE(TAG, "serial console failed to start");
@@ -173,8 +180,8 @@ void app_main(void)
     memset(&cfg, 0, sizeof(cfg));
 
     boot_guard_arm_clear();
-    // Rollback protection (OTA, stage 10): reaching this point means the image boots fine.
-    esp_ota_mark_app_valid_cancel_rollback();
+    // OTA rollback protection: a pending image is confirmed only after a stable self-check.
+    health_start();
 
     xTaskCreate(status_task, "status", 4096, NULL, 3, NULL);
 }
