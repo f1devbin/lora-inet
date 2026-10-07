@@ -8,7 +8,7 @@
 #include "app/config.h"
 
 #define CFG_MAGIC               0x4C474346u   // "LGCF"
-#define CFG_VERSION_CURRENT     3
+#define CFG_VERSION_CURRENT     4
 
 typedef struct {
     uint32_t magic;
@@ -35,6 +35,3 @@ static inline size_t config_blob_size(void)
 {
     return sizeof(cfg_header_t) + sizeof(app_config_t);
 }
-
-// Fills fields added in later versions with their defaults (used by migrations).
-void config_fill_new_defaults_v3(app_config_t *c);

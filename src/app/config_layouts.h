@@ -75,7 +75,7 @@ typedef struct {
     uint8_t       favorites[16][6];
 } cfg_v2_t;
 
-// v3: setup_done, name. CURRENT layout — must match app_config_t exactly.
+// v3: setup_done, name.
 typedef struct {
     uint8_t       role;
     char          sta_ssid[33];
@@ -102,3 +102,32 @@ typedef struct {
     bool          setup_done;
     char          name[17];
 } cfg_v3_t;
+
+// v4: ap_mgmt_off. CURRENT layout — must match app_config_t exactly.
+typedef struct {
+    uint8_t       role;
+    char          sta_ssid[33];
+    char          sta_pass[65];
+    char          ap_ssid[33];
+    char          ap_pass[65];
+    uint8_t       ap_channel;
+    uint8_t       ap_max_conn;
+    uint8_t       web_salt[16];
+    uint8_t       web_hash[32];
+    bool          web_pass_is_default;
+    char          default_pass[33];
+    uint8_t       lora_profile;
+    cfg_lora_v1_t lora;
+    uint8_t       duty_limit;
+    uint8_t       net_key[32];
+    bool          net_key_set;
+    uint8_t       slot;
+    uint8_t       services;
+    bool          relay_enabled;
+    uint8_t       hop_limit;
+    uint8_t       fav_count;
+    uint8_t       favorites[16][6];
+    bool          setup_done;
+    char          name[17];
+    bool          ap_mgmt_off;
+} cfg_v4_t;

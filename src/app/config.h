@@ -69,12 +69,17 @@ typedef struct {
     // v3
     bool     setup_done;                  // first-run setup wizard completed
     char     name[CFG_NAME_MAX + 1];      // device name (neighbour list, OLED)
+
+    // v4
+    bool     ap_mgmt_off;                 // SERVER only: explicitly turn the management AP off
 } app_config_t;
 // Layout changes require a new config version and a migration: see app/config_layouts.h.
 
 esp_err_t config_storage_init(void);      // nvs_flash_init + device identity
 esp_err_t config_load(void);              // load + migrate stored config (defaults on first boot)
-const char *config_load_note(void);       // "loaded", "migrated", "salvaged from core keys", "defaults"
+const char *config_load_note(void);
+// Replaces the whole config (used by rollback); keeps nothing from the current one.
+esp_err_t config_replace(const app_config_t *in);       // "loaded", "migrated", "salvaged from core keys", "defaults"
 
 // Thread-safe snapshot / update. config_update() validates nothing: callers validate first.
 void      config_get(app_config_t *out);
@@ -88,6 +93,8 @@ const char *config_short_id(void);        // "EEFF"
 
 // Web password helpers
 esp_err_t config_set_web_password(const char *password);
+// Sets salt + hash for `password` in *c without saving (for batched changes).
+void      config_hash_web_password(app_config_t *c, const char *password);
 bool      config_check_web_password(const char *password);
 
 void config_effective_duty(const app_config_t *c, uint8_t *duty_out); // applies high_power rule

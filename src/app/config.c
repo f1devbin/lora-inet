@@ -393,10 +393,20 @@ esp_err_t config_update(const app_config_t *in)
     return err;
 }
 
+esp_err_t config_replace(const app_config_t *in)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cfg = *in;
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
 esp_err_t config_factory_reset(void)
 {
     esp_err_t result = ESP_OK;
-    const char *namespaces[] = { CFG_NS, CORE_NS };
+    // recovery: per-board recovery password is regenerated after a factory reset.
+    const char *namespaces[] = { CFG_NS, CORE_NS, "recovery", "apply" };
     for (size_t i = 0; i < sizeof(namespaces) / sizeof(namespaces[0]); i++) {
         nvs_handle_t h;
         esp_err_t err = nvs_open(namespaces[i], NVS_READWRITE, &h);
@@ -430,6 +440,13 @@ const char *config_device_id(void)
 const char *config_short_id(void)
 {
     return s_short_id;
+}
+
+void config_hash_web_password(app_config_t *c, const char *password)
+{
+    esp_fill_random(c->web_salt, sizeof(c->web_salt));
+    hash_password(password, c->web_salt, c->web_hash);
+    c->web_pass_is_default = false;
 }
 
 esp_err_t config_set_web_password(const char *password)
