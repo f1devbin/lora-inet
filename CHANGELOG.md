@@ -4,6 +4,20 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+- Access protection: management AP in every role (switching it off is a separate SERVER-only setting); apply-with-rollback for role, AP, radio and wizard changes (confirm within 1–30 min, default 5; `last_known_good` in NVS); summary page before applying.
+- Router credentials are tested before saving (wrong password / network not found are reported, nothing saved).
+- Recovery mode: 3 quick resets → 10 min with a per-board recovery password (OLED, `appass show`, accepted by the web login). 5 resets → factory reset as before.
+- Serial console: `role show|set`, `ap show`, `appass show`, `config show|confirm|rollback`, `factory-reset confirm`. `tools/quick_reset.py`; `tools/set_password.py --stdin`.
+- Captive portal on the management AP: DNS catch-all (TTL 15 s), OS probe redirects, DHCP option 114 + RFC 8908 API.
+- First-setup wizard (role, name, AP and web passwords, network key, router).
+- Web UI: "Show" button on every password field, repeat fields for AP and web passwords, confirm/rollback banner, recovery banner, uplink subnet conflict warning.
+- Config v4 (`ap_mgmt_off`), migrated from v3.
+
+### Changed
+- One management address in every role: **10.10.10.10** (AP subnet 10.10.10.0/24). The old per-role 10.218.x.1 addresses are gone; the CLIENT will NAT users into the tunnel.
+- Web API: `/api/config/wifi` and `/api/config/lora` replaced by `/api/apply/preview`, `/api/apply`, `/api/apply/confirm`, `/api/apply/rollback`, `/api/wifi/uplink`, `/api/setup`.
+
 ## [0.1.0-stage1] — in progress
 
 ### Added

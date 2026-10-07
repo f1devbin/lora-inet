@@ -14,12 +14,12 @@ Per device the services are chosen in the UI: Tunnel, Data, or Tunnel + Data. Pr
 ```
  CLIENT (no Internet)                                         SERVER (home Wi-Fi)
  ┌───────────────────────────────┐                            ┌──────────────────────────────┐
- │ Wi-Fi AP 10.218.N.1/24        │                            │ Wi-Fi STA ── router ── LAN   │
- │  ├ DHCP, DNS cache            │                            │  ├ NAPT (outside = STA)      │
+ │ Wi-Fi AP 10.10.10.10/24       │                            │ Wi-Fi STA ── router ── LAN   │
+ │  ├ DHCP, DNS cache, NAPT      │                            │  ├ NAPT (outside = STA)      │
  │  ├ local MQTT broker ◄─ ESPHome/Tasmota/sensors            │  ├ MQTT client ──► broker ──► Home Assistant
- │  └ web UI                     │                            │  └ web UI (AP 10.218.254.1)  │
+ │  └ web UI                     │                            │  └ web UI (AP 10.10.10.10)   │
  │ data bridge: whitelist, topic ids, deadband, last-value queue                              │
- │ LoRa netif 10.218.0.(N+1) ────┼── tunnel ──────────────────┼── LoRa netif 10.218.0.1/16   │
+ │ LoRa netif 10.218.0.(N+1) ────┼── tunnel ──────────────────┼── LoRa netif 10.218.0.1/24   │
  └──────────────┬────────────────┘                            └──────────────┬───────────────┘
                 └──── link: priority queues, seq/SACK, polling, AES-128-GCM ──┘
                        PHY: SX1278 LoRa ≤ 255 B per frame   (optional relays in between)
@@ -28,7 +28,7 @@ Per device the services are chosen in the UI: Tunnel, Data, or Tunnel + Data. Pr
 Design decisions:
 
 - **Full IP tunnel + NAPT on the server only** (hybrid: tunnel + local DNS cache + MSS clamping; header compression optional). A proxy-only design would not carry ping, UDP or most apps without per-device configuration.
-- **One NAT.** The server's LoRa netif has a /16 mask, so lwIP (which has no routing table) sends replies for any `10.218.N.x` into the LoRa netif; the driver picks the client by the third octet.
+- **Same management address everywhere, double NAT.** Every device's AP is 10.10.10.10/24, so the web UI address never depends on role or slot. A CLIENT therefore NATs its Wi-Fi users to its tunnel address (10.218.0.N+1) and the SERVER NATs the tunnel to the router. Two NAT stages cost a few hundred bytes of state per connection; they avoid a per-client routing table in lwIP.
 - **Link-layer fragmentation** hides the small LoRa frame from IP: tunnel MTU stays 1500. MSS clamping is for interactivity, not correctness.
 - **IPv6 is not carried** over the air.
 - **Server polls clients** (half-duplex medium, one master): 1 server + N clients; MVP is 1 + 1.
@@ -39,12 +39,20 @@ Design decisions:
 
 | Network | Use |
 |---------|-----|
+| 10.10.10.0/24 | Management / user AP on **every** device and role; device at 10.10.10.10, DHCP .100–.199 |
 | 10.218.0.0/24 | LoRa tunnel point-to-point: server .1, client slot N → .N+1 |
-| 10.218.N.0/24 | Wi-Fi AP of client slot N (1..250), client at .1 |
-| 10.218.253.0/24 | AP of a client without a slot (not registered yet) |
-| 10.218.254.0/24 | AP of the server (management) |
 
-Chosen to avoid typical home LANs (192.168.x.0/24), Docker, libvirt, k3s and CGNAT/VPN overlays.
+The AP subnet is announced with a captive-portal DNS (all A queries → 10.10.10.10, TTL 15 s), DHCP option 114 and the RFC 8908 API; see [CAPTIVE.md](CAPTIVE.md).
+
+A router LAN that is itself 10.10.10.0/24 cannot be used as SERVER uplink (same subnet on both interfaces); this is detected, shown in the web UI and on the OLED (`SUBNET CONFLICT`). 10.218.0.0/24 was chosen to avoid typical home LANs, Docker, libvirt, k3s and CGNAT/VPN overlays.
+
+## Access protection
+
+- **Management AP in every role**; switching it off is a separate setting, allowed only on a SERVER with a working uplink.
+- **Apply with rollback** (`src/app/safe_apply.c`): the current config is stored as `last_known_good` (NVS namespace `apply`), the new one is saved as *pending* with a timeout (60–1800 s, default 300). Confirm → pending cleared. Timeout, or more than 3 boots while pending → `last_known_good` restored, reboot.
+- **Router credentials** are tested (`wifi_mgr_test_sta`) before saving.
+- **Recovery mode** (`src/app/recovery.c`): 3 quick resets → 10 min with the management AP forced on and a per-board recovery password (NVS namespace `recovery`, generated at first start / factory reset). The config is not touched; a pending change waits for the next normal boot.
+- **Serial console** for boards without a display (`src/app/console.c`).
 
 ## Source layout
 

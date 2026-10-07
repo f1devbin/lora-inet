@@ -75,16 +75,40 @@ First configuration:
 
 1. The display shows the generated password (inverted line at the bottom, below `Password:`). No display (or a broken one)? Use USB: `pass show` in a serial terminal (115200 baud), or set your own passwords with `./venv/bin/python tools/set_password.py <port> --ap`.
 2. Join Wi-Fi `LoRaGW-XXXX` (XXXX = last 4 hex digits of the MAC) with that password.
-3. Open `http://10.218.253.1/` (a fresh device is a CLIENT without a slot), log in with the same password.
-4. **Wi-Fi** page: choose the role. For SERVER enter the router SSID/password. Save and reboot.
-5. **Security** page: change the web password; generate a network key on one board and copy it to the others.
+3. The login page opens by itself (captive portal). If not, open `http://10.10.10.10/` — the same address on every device and in every role. Log in with the same password.
+4. The **first-setup wizard** asks for the role, device name, new AP password and web password (each entered twice, with a "Show" button), the network key (generate on the first board, paste on the others) and, for SERVER, the router network. The router password is tested before anything is saved.
+5. The summary shows what changes and where the web UI will be afterwards (SSID, address, password with a "Show" button). After **Apply** the board reboots: join the new access point, log in with the new web password and press **Confirm** within 5 minutes — otherwise the previous settings come back automatically.
 6. **LoRa** page: pick a profile. All boards must use the same settings.
 
-Default addresses: SERVER `http://10.218.254.1/`, unregistered CLIENT `http://10.218.253.1/`, registered CLIENT N `http://10.218.N.1/`.
+The management access point stays on in every role. On a SERVER it can be switched off explicitly (Wi-Fi page) once the router uplink works; the web UI is then reachable via the router IP.
 
 The generated password is created once (first start or factory reset) and stored in NVS; reboots and firmware updates do not change it (settings are migrated between firmware versions, never reset). Passwords you set (web UI or USB) are stored permanently. For your own builds you can replace the random first-boot password with a fixed one in `src/config_local.h` (template `src/config_local.example.h`) or `platformio_override.ini` — both are git-ignored. It applies when a device starts with empty config (install with `--erase`, or after a factory reset).
 
-Factory reset without the web UI: press **RESET 5 times**, each time within 10 s after the board starts. Note: flashing and opening a serial monitor also reset the board; five such resets in quick succession trigger the factory reset too.
+## Recovery
+
+Dangerous changes — role, AP name/password/channel, turning the management AP off, radio parameters, the first-setup wizard — are applied **with automatic rollback**: unless you press **Confirm** (web banner, or `config confirm` over USB) within the chosen time (default 5 min), the device restores the last known good settings and reboots. The countdown is shown on the OLED (`CONFIRM m:ss`) and in the web UI. Router credentials are tested before saving and are never stored if the connection fails.
+
+**No web UI after a role change.** The web UI stays at `http://10.10.10.10/` on Wi-Fi `LoRaGW-XXXX` in every role. Don't confirm — after the timeout the previous settings return. Or press RESET 3 times (recovery mode, below).
+
+**Forgot the AP password.** Press **RESET 3 times**, each within 10 s after start → **recovery mode** for 10 minutes: the management AP comes up with this board's own recovery password, shown on the display (`RECOVERY m:ss`) and by `appass show` over USB. The web login accepts it too. Nothing else is changed; set a new password on the Wi-Fi page and the board returns to normal mode after 10 minutes (or reboot). The recovery password is generated per board at first start / factory reset and stored separately.
+
+**Mistyped the router password.** It is not saved: the web UI shows "wrong password" or "network not found" and the old settings stay.
+
+**Broken display (USB only).** Serial console, 115200 baud (`./venv/bin/python tools/serial_log.py <port> 60 --send "help"` or any terminal):
+
+| Command | Action |
+|---------|--------|
+| `role show`, `role set server\|client` | show / change the role (management AP is kept on), reboots |
+| `ap show` | AP name, address, channel, clients — no password |
+| `appass show`, `appass set <new>` | show / set the AP password (in recovery: the recovery password) |
+| `pass show`, `pass set <new>` | web password (`show` only while it is the generated one) |
+| `config show` | settings without secrets, pending / last-known-good state |
+| `config confirm`, `config rollback` | confirm a pending change / restore last known good now |
+| `factory-reset confirm` | erase settings |
+
+Passwords are printed only by an explicit `show` command, never in the boot log. Recovery mode over USB: `./venv/bin/python tools/quick_reset.py <port> 3`.
+
+**Full reset.** Press **RESET 5 times** (each within 10 s after start), or System → Factory reset, or `factory-reset confirm` over USB. Note: flashing and opening a serial monitor also reset the board; several such resets in quick succession count as presses.
 
 ## Scenario: summer house ↔ home with Home Assistant *(planned, stages 5–7)*
 
@@ -95,7 +119,7 @@ Planned configuration (web UI, MQTT page):
 ```text
 SERVER  broker: mqtt://<broker-host>:1883, user/password, base topic "lorabridge",
         Home Assistant discovery: on
-CLIENT  local broker: on (10.218.N.1:1883)
+CLIENT  local broker: on (10.10.10.10:1883)
         remote -> home:  dacha/+/temperature, dacha/water/leak, tele/boiler/STATE
         home -> remote:  cmnd/boiler/POWER
         deadband: 0.2 for temperatures, min interval 10 s, heartbeat 15 min
@@ -159,7 +183,8 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — over-the-air frame format, relaying, data channel
 - [docs/HARDWARE.md](docs/HARDWARE.md) — board, pins, revisions
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measured results
-- [docs/TESTPLAN.md](docs/TESTPLAN.md) — host tests, config migration rules, OTA rollback checks
+- [docs/TESTPLAN.md](docs/TESTPLAN.md) — host tests, config migration rules, OTA rollback, access-protection checks
+- [docs/CAPTIVE.md](docs/CAPTIVE.md) — captive portal: how it works, results per client OS
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## FAQ / troubleshooting
@@ -170,7 +195,7 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 
 **The display is broken / missing, where is the password?** Over USB. Serial console (115200 baud) commands: `help`, `pass show`, `pass set <new>` (web UI), `appass set <new>` (Wi-Fi AP, after reboot), `id`, `reboot`. Or the script: `./venv/bin/python tools/set_password.py /dev/serial/by-id/<port> --ap` (asks for the new password, sets web UI and AP, reboots). USB access is treated like the display: physical access to the board.
 
-**I forgot the web password.** Factory reset (RESET 5×). A new password is generated and shown on the display.
+**I forgot the web password.** Recovery mode (RESET 3×): log in with the recovery password from the display (or `appass show` over USB) and set a new one. Or over USB: `pass set <new>`. See [Recovery](#recovery).
 
 **Upload fails.** Remove the microSD card: its MISO line is GPIO2, a strapping pin.
 

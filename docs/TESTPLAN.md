@@ -35,6 +35,19 @@ Losing the configuration on a remote board means losing the board (network key, 
 | H6 | OTA update to an image that crashes during start-up | bootloader returns to the previous slot (image never confirmed) |
 | H7 | Radio / Wi-Fi / web start-up | self-check items all OK in the boot log |
 
+## Access protection
+
+| # | Check | Expected |
+|---|-------|----------|
+| A1 | Change role CLIENT → SERVER in the web UI, do **not** confirm (or stay disconnected) | banner/OLED countdown; after the timeout log `ROLLBACK to last known good settings`, reboot, role CLIENT again, web at 10.10.10.10 with the old password |
+| A2 | Change role and confirm from the new session | `config show` → `changes confirmed`; banner gone |
+| A3 | Change the AP password, connect with the new one, confirm | works; repeat without confirming → old password back after the timeout |
+| A4 | Router: wrong password / wrong SSID via "Test and save" or the wizard | error `wrong password` / `network not found`, `config show` uplink unchanged |
+| A5 | 3 quick resets (`tools/quick_reset.py <port> 3`) | log `RECOVERY MODE`, OLED `RECOVERY m:ss` + password, `ap show` → `RECOVERY password active`; web login with the recovery password; after 10 min normal boot, config unchanged |
+| A6 | USB only (display disconnected): `role show`, `role set client`, `ap show`, `appass show`, `config show`, `config rollback`, `factory-reset` | each answers `OK …`/`ERROR …`; no password in `config show` or the boot log; `factory-reset` without `confirm` only asks |
+| A7 | Captive portal on Android and Kubuntu: join the AP | sign-in page opens by itself → results in [CAPTIVE.md](CAPTIVE.md) |
+| A8 | Wizard on a fresh device (after factory reset) | wizard shown instead of the pages; after apply + confirm `setup done` |
+
 ## Self-check after OTA (rollback)
 
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` is on. A new image boots as *pending verify* and is confirmed only if, after 30 s of uptime, all items pass: config loaded, crypto self-test, radio present and configured, management AP started, web server started, free heap ≥ 40 KB. Otherwise the image is marked invalid and the previous one boots. Images flashed over USB are not pending (no previous image), so the check only logs there.
