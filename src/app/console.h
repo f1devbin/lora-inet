@@ -2,15 +2,20 @@
 
 #include "esp_err.h"
 
-// Minimal line-based serial console on UART0 (115200 baud). Commands:
-//   help                 list commands
-//   pass show            show the generated first-boot password while it is still in use
-//   pass set <new>       set the web UI password (8..64 chars), logs out all web sessions
-//   appass set <new>     set the Wi-Fi AP password (8..63 chars), applied after reboot
-//   id                   device ID, role, firmware
-//   reboot               restart the board
-// USB serial access means physical access to the board — the same trust level as the OLED,
-// so passwords can be shown/set here (boards with a broken display). Nothing is echoed and
-// passwords never appear in the log unless explicitly requested with "pass show".
-// Replies start with "OK " or "ERROR " so scripts (tools/set_password.py) can check them.
+// Line-based serial console on UART0 (115200 baud) — access recovery without the web UI.
+//   help                         list commands
+//   id                           device ID, role, firmware, mode
+//   role show | role set <server|client>        (role set reboots; management AP stays on)
+//   ap show                      AP SSID, address, channel, on/off (no password)
+//   appass show                  current AP password (recovery password while in recovery)
+//   appass set <new>             AP password (8..63), applied after reboot
+//   pass show                    generated first-boot password, while still in use
+//   pass set <new>               web UI password (8..64), logs out all web sessions
+//   config show                  settings without secrets
+//   config confirm               confirm pending changes
+//   config rollback              restore last known good settings and reboot
+//   factory-reset confirm        erase settings and reboot
+//   reboot
+// USB serial access = physical access (same trust as the OLED). Passwords are printed only
+// by the explicit "show" commands, never in the log. Replies start with "OK " or "ERROR ".
 esp_err_t console_start(void);

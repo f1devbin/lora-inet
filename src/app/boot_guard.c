@@ -36,18 +36,19 @@ static uint8_t read_count(void)
     return v;
 }
 
-bool boot_guard_check(void)
+boot_mode_t boot_guard_check(void)
 {
     esp_reset_reason_t reason = esp_reset_reason();
     // Only user-triggered resets count: power cycling or the EN/RESET button.
-    // Crash loops (panic/WDT) and software restarts from the web UI do not.
+    // Crash loops (panic/WDT) and software restarts do not.
     if (reason != ESP_RST_POWERON && reason != ESP_RST_EXT) {
         write_count(0);
-        return false;
+        return BOOT_NORMAL;
     }
 
     uint8_t count = read_count() + 1;
-    ESP_LOGI(TAG, "quick reset %u/%u", count, BOOT_GUARD_RESETS);
+    ESP_LOGI(TAG, "quick reset %u (recovery at %u, factory reset at %u)", count, BOOT_GUARD_RECOVERY,
+             BOOT_GUARD_RESETS);
     if (count >= BOOT_GUARD_RESETS) {
         write_count(0);
         ESP_LOGW(TAG, "%u quick resets: FACTORY RESET", count);
@@ -55,10 +56,14 @@ bool boot_guard_check(void)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "factory reset failed: %s", esp_err_to_name(err));
         }
-        return true;
+        return BOOT_FACTORY_RESET;
     }
-    write_count(count);
-    return false;
+    write_count(count);   // keeps counting: two more quick resets lead to a factory reset
+    if (count == BOOT_GUARD_RECOVERY || count == BOOT_GUARD_RECOVERY + 1) {
+        ESP_LOGW(TAG, "%u quick resets: RECOVERY MODE", count);
+        return BOOT_RECOVERY;
+    }
+    return BOOT_NORMAL;
 }
 
 static void clear_cb(void *arg)

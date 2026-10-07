@@ -4,6 +4,11 @@
 #include <string.h>
 
 #include "app/config.h"
+#include "app/health.h"
+#include "app/recovery.h"
+#include "app/safe_apply.h"
+#include "net/dns_server.h"
+#include "net/net_plan.h"
 #include "app/version.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
@@ -59,6 +64,13 @@ void status_collect(dev_status_t *out)
     out->bat_mv = s_bat_mv;
     out->role = cfg.role;
     out->pass_default = cfg.web_pass_is_default;
+    out->setup_done = cfg.setup_done;
+    strlcpy(out->name, cfg.name, sizeof(out->name));
+    out->apply_pending = safe_apply_pending(&out->apply_remaining_s);
+    out->apply_lkg = safe_apply_has_lkg();
+    out->recovery = recovery_active();
+    out->recovery_remaining_s = recovery_remaining_s();
+    out->dns_queries = dns_server_queries();
     wifi_mgr_get_status(&out->wifi);
     radio_ctl_get_status(&out->radio);
     memset(&cfg, 0, sizeof(cfg));
@@ -95,8 +107,22 @@ cJSON *status_to_json(const dev_status_t *st)
     cJSON_AddNumberToObject(root, "bat_mv", st->bat_mv);
     cJSON_AddStringToObject(root, "reset_reason", status_reset_reason());
     cJSON_AddBoolToObject(root, "pass_default", st->pass_default);
+    cJSON_AddBoolToObject(root, "setup_done", st->setup_done);
+    cJSON_AddStringToObject(root, "name", st->name);
+    cJSON_AddStringToObject(root, "mgmt_url", "http://" NET_MGMT_IP_STR "/");
+    cJSON_AddStringToObject(root, "health", health_state());
+    cJSON *ap = cJSON_AddObjectToObject(root, "apply");
+    cJSON_AddBoolToObject(ap, "pending", st->apply_pending);
+    cJSON_AddNumberToObject(ap, "remaining_s", st->apply_remaining_s);
+    cJSON_AddBoolToObject(ap, "lkg", st->apply_lkg);
+    cJSON *rc = cJSON_AddObjectToObject(root, "recovery");
+    cJSON_AddBoolToObject(rc, "active", st->recovery);
+    cJSON_AddNumberToObject(rc, "remaining_s", st->recovery_remaining_s);
 
     cJSON *w = cJSON_AddObjectToObject(root, "wifi");
+    cJSON_AddBoolToObject(w, "ap_on", st->wifi.ap_on);
+    cJSON_AddBoolToObject(w, "uplink_conflict", st->wifi.uplink_subnet_conflict);
+    cJSON_AddNumberToObject(w, "dns_queries", st->dns_queries);
     cJSON_AddStringToObject(w, "ap_ssid", st->wifi.ap_ssid);
     add_ip(w, "ap_ip", st->wifi.ap_ip);
     cJSON_AddNumberToObject(w, "ap_channel", st->wifi.ap_channel);

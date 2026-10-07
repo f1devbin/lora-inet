@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "cJSON.h"
+#include "app/config.h"
 #include "net/wifi_mgr.h"
 #include "radio/radio_ctl.h"
 
@@ -14,6 +15,14 @@ typedef struct {
     uint32_t       bat_mv;
     uint8_t        role;
     bool           pass_default;
+    bool           setup_done;
+    char           name[CFG_NAME_MAX + 1];
+    bool           apply_pending;
+    uint32_t       apply_remaining_s;
+    bool           apply_lkg;
+    bool           recovery;
+    uint32_t       recovery_remaining_s;
+    uint32_t       dns_queries;
     wifi_status_t  wifi;
     radio_status_t radio;
 } dev_status_t;
