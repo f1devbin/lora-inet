@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0-stage1] — in progress
+
+### Added
+- ESP-IDF project for LILYGO T3 V1.6.1 (PlatformIO, `espressif32` 7.1.3 pinned), 4 MB partition table with two OTA slots.
+- Persistent configuration in NVS; device ID from the base eFuse MAC. Fields reserved for services (Tunnel / Data), relay (enable, hop limit, favorites).
+- First boot: random AP/web password shown on the OLED only.
+- Factory reset by 5 quick RESET presses, or from the web UI.
+- SX127x driver: reset, version check, LoRa configuration with register read-back, datasheet errata 2.1/2.3 settings; presets FAST / BALANCED / RANGE / CUSTOM; airtime and raw bitrate calculation.
+- Wi-Fi: always-on management AP (failsafe), uplink STA for SERVER with backoff.
+- Web UI (en/ru, high-contrast dark theme): login, live status via WebSocket, Wi-Fi/role, LoRa, security (password, network key), diagnostics, reboot/factory reset.
+- SSD1306 status display, LED heartbeat, battery voltage.
+- Tool `tools/backup_flash.sh` for verified full-flash backups.
+- Documentation: README (en/ru), architecture, protocol v1 draft (incl. relaying and the MQTT data channel), hardware, measurements.
