@@ -65,6 +65,10 @@ python3 -m venv venv && ./venv/bin/pip install platformio esptool
 ./venv/bin/esptool --port <порт> erase-flash          # только в первый раз: удаляет старые данные NVS
 ./venv/bin/pio run -t upload --upload-port <порт>
 ./venv/bin/pio device monitor -p <порт>
+
+# Альтернатива без PlatformIO при прошивке (берёт результат сборки):
+#   ESPTOOL=./venv/bin/esptool tools/flash.sh <порт> --erase
+#   ./venv/bin/python tools/serial_log.py <порт> 15 --reset
 ```
 
 Первая настройка:
@@ -78,7 +82,7 @@ python3 -m venv venv && ./venv/bin/pip install platformio esptool
 
 Адреса по умолчанию: SERVER `http://10.218.254.1/`, незарегистрированный CLIENT `http://10.218.253.1/`, зарегистрированный CLIENT N `http://10.218.N.1/`.
 
-Сброс к заводским без веб-интерфейса: нажмите **RESET 5 раз**, каждый раз в течение 10 с после старта платы.
+Сброс к заводским без веб-интерфейса: нажмите **RESET 5 раз**, каждый раз в течение 10 с после старта платы. Учтите: прошивка и открытие serial-монитора тоже перезагружают плату; пять таких сбросов подряд тоже запустят сброс к заводским.
 
 ## Сценарий: дача ↔ дом с Home Assistant *(запланировано, этапы 5–7)*
 

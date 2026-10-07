@@ -15,5 +15,5 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Wi-Fi: always-on management AP (failsafe), uplink STA for SERVER with backoff.
 - Web UI (en/ru, high-contrast dark theme): login, live status via WebSocket, Wi-Fi/role, LoRa, security (password, network key), diagnostics, reboot/factory reset.
 - SSD1306 status display, LED heartbeat, battery voltage.
-- Tool `tools/backup_flash.sh` for verified full-flash backups.
+- Tools: `tools/backup_flash.sh` (verified full-flash backup), `tools/flash.sh` (flash the build output with esptool), `tools/serial_log.py` (timed serial capture with reset).
 - Documentation: README (en/ru), architecture, protocol v1 draft (incl. relaying and the MQTT data channel), hardware, measurements.

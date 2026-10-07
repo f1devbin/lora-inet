@@ -65,6 +65,10 @@ python3 -m venv venv && ./venv/bin/pip install platformio esptool
 ./venv/bin/esptool --port <port> erase-flash          # first time only: removes old NVS data
 ./venv/bin/pio run -t upload --upload-port <port>
 ./venv/bin/pio device monitor -p <port>
+
+# Alternative without PlatformIO at flash time (uses the build output):
+#   ESPTOOL=./venv/bin/esptool tools/flash.sh <port> --erase
+#   ./venv/bin/python tools/serial_log.py <port> 15 --reset
 ```
 
 First configuration:
@@ -78,7 +82,7 @@ First configuration:
 
 Default addresses: SERVER `http://10.218.254.1/`, unregistered CLIENT `http://10.218.253.1/`, registered CLIENT N `http://10.218.N.1/`.
 
-Factory reset without the web UI: press **RESET 5 times**, each time within 10 s after the board starts.
+Factory reset without the web UI: press **RESET 5 times**, each time within 10 s after the board starts. Note: flashing and opening a serial monitor also reset the board; five such resets in quick succession trigger the factory reset too.
 
 ## Scenario: summer house ↔ home with Home Assistant *(planned, stages 5–7)*
 
