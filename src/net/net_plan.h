@@ -1,22 +1,33 @@
 #pragma once
-// Address plan, 10.218.0.0/16. Chosen to stay clear of typical home LANs (192.168.x.0/24),
-// Docker (172.17+), libvirt (192.168.122.0/24), k3s (10.42/10.43) and CGNAT/VPN overlays (100.64.0.0/10).
-//   10.218.0.0/24    LoRa tunnel point-to-point (server .1, client slot N -> .N+1)
-//   10.218.N.0/24    Wi-Fi AP of client with slot N (N = 1..250), client at .1
-//   10.218.253.0/24  Wi-Fi AP of a client that has no slot yet (not registered)
-//   10.218.254.0/24  Wi-Fi AP of the server (management)
+// Address plan.
+//
+// Management / user access point — the SAME on every device and in every role:
+//   10.10.10.0/24, device at 10.10.10.10 (web UI: http://10.10.10.10/), DHCP pool .100–.199.
+//   On a CLIENT the AP also serves Wi-Fi users; their traffic is NATed into the LoRa tunnel
+//   (stage 8), so all clients can use the same AP subnet.
+//   Limitation: a SERVER whose router LAN is also 10.10.10.0/24 cannot route the uplink;
+//   this is detected and reported (status + log).
+//
+// LoRa tunnel (stage 8): 10.218.0.0/24 point-to-point, server .1, client slot N -> .N+1.
 
+#include <stdbool.h>
 #include <stdint.h>
+
 #include "esp_netif_ip_addr.h"
 
-#define NET_PLAN_A          10
-#define NET_PLAN_B          218
+#define NET_MGMT_IP         ESP_IP4TOADDR(10, 10, 10, 10)
+#define NET_MGMT_MASK       ESP_IP4TOADDR(255, 255, 255, 0)
+#define NET_MGMT_IP_STR     "10.10.10.10"
+#define NET_DHCP_FIRST      ESP_IP4TOADDR(10, 10, 10, 100)
+#define NET_DHCP_LAST       ESP_IP4TOADDR(10, 10, 10, 199)
+
+#define NET_TUNNEL_A        10
+#define NET_TUNNEL_B        218
 #define NET_SLOT_MIN        1
 #define NET_SLOT_MAX        250
-#define NET_SUBNET_UNJOINED 253
-#define NET_SUBNET_SERVER   254
 
-static inline uint32_t net_plan_ap_ip(uint8_t subnet)
+// True if addr (network byte order) lies in the management subnet.
+static inline bool net_in_mgmt_subnet(uint32_t addr)
 {
-    return ESP_IP4TOADDR(NET_PLAN_A, NET_PLAN_B, subnet, 1);
+    return (addr & NET_MGMT_MASK) == (NET_MGMT_IP & NET_MGMT_MASK);
 }
