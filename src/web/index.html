@@ -70,6 +70,7 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
     <div class="msg" id="pendMsg"></div>
   </div>
   <div id="conflictBanner" class="banner bad hidden" data-i18n="conflict">The router network overlaps 10.10.10.0/24 (management subnet). The uplink cannot be used: change the router subnet.</div>
+  <div id="antBanner" class="banner bad hidden" data-i18n="ant_banner">LoRa transmit is OFF: confirm that an antenna is connected (LoRa page).</div>
   <div id="defBanner" class="banner hidden" data-i18n="default_pw_banner">Default password is in use. Change it on the Security page.</div>
 
   <section id="p-setup" class="hidden">
@@ -95,6 +96,8 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
       <label class="inline"><input type="radio" name="wNk" value="paste"><span data-i18n="nk_paste">Paste from another device</span></label>
       <label class="inline"><input type="radio" name="wNk" value="later"><span data-i18n="nk_later">Later</span></label>
       <input id="wNkHex" class="hidden" maxlength="64" autocomplete="off" spellcheck="false" placeholder="64 hex">
+      <label class="inline"><input id="wAnt" type="checkbox"><span data-i18n="antenna_ok">Antenna is connected (allows transmitting)</span></label>
+      <p class="warn" style="font-weight:700" data-i18n="antenna_warn">Transmitting without an antenna can damage the radio power amplifier. Screw the 433 MHz antenna on before confirming.</p>
       <div id="wUplink" class="hidden">
         <label for="wStaSsid" data-i18n="uplink_ssid">Router network (SSID)</label>
         <input id="wStaSsid" maxlength="32" autocomplete="off">
@@ -180,6 +183,15 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
       <input id="sync" maxlength="2">
     </div>
     <div class="card">
+      <h2 data-i18n="ant_link">Antenna and link</h2>
+      <label class="inline"><input id="ant" type="checkbox"><span data-i18n="antenna_ok">Antenna is connected (allows transmitting)</span></label>
+      <p class="warn" style="font-weight:700" data-i18n="antenna_warn">Transmitting without an antenna can damage the radio power amplifier. Screw the 433 MHz antenna on before confirming.</p>
+      <label for="beaconS" data-i18n="beacon_s">Presence BEACON interval</label>
+      <select id="beaconS"><option value="0">off</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">60 s</option><option value="120">120 s</option></select>
+      <label for="pingS" data-i18n="ping_s">Keepalive PING interval (SERVER)</label>
+      <select id="pingS"><option value="0">off</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">60 s</option></select>
+    </div>
+    <div class="card">
       <h2 data-i18n="power">Transmit power</h2>
       <label for="pwr" data-i18n="power_dbm">Power, dBm (2–17)</label>
       <select id="pwr"></select>
@@ -190,7 +202,15 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
     <div class="card"><h2 data-i18n="calc">Calculated</h2><div class="kv" id="loraCalc"></div><div id="loraWarn"></div></div>
     <div class="row"><button id="loraApply" data-i18n="review_apply">Review and apply</button></div>
     <div class="msg" id="loraMsg"></div>
-    <p class="note" data-i18n="lora_sync_note">Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.</p>
+    <p class="note" data-i18n="lora_sync_note">Both devices must use identical radio settings. Over-the-air negotiation with automatic fallback comes in stage 3; until then change both boards.</p>
+  </section>
+
+  <section id="p-neighbours" class="hidden">
+    <div class="card"><h2 data-i18n="neighbours">Neighbours</h2>
+      <div style="overflow-x:auto"><table><thead><tr><th data-i18n="th_dev">Device</th><th data-i18n="th_role">Role</th><th>RSSI / SNR</th><th data-i18n="th_seen">Seen</th><th data-i18n="th_frames">Frames / lost</th><th data-i18n="th_fav">Favorite</th></tr></thead><tbody id="nbBody"></tbody></table></div>
+      <p class="note" data-i18n="nb_note">Devices heard over LoRa (BEACON, PING, PONG). Favorites: devices this one will relay for (relay stage).</p>
+      <div class="msg" id="nbMsg"></div>
+    </div>
   </section>
 
   <section id="p-network" class="hidden">
@@ -241,7 +261,17 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
   <section id="p-diagnostics" class="hidden">
     <div class="card"><h2 data-i18n="system">System</h2><div class="kv" id="diagSys"></div></div>
     <div class="card"><h2 data-i18n="radio_chip">Radio chip</h2><div class="kv" id="diagRadio"></div></div>
-    <p class="note" data-i18n="stage_diag">TX/RX counters, ping and link tests appear in stages 2–10.</p>
+    <div class="card"><h2 data-i18n="lora_test">LoRa link test</h2>
+      <label for="ltCount" data-i18n="lt_count">Number of PINGs</label>
+      <select id="ltCount"><option value="1">1</option><option value="20" selected>20</option><option value="100">100</option></select>
+      <label for="ltSize" data-i18n="lt_size">Frame size</label>
+      <select id="ltSize"><option value="32">32 B</option><option value="64">64 B</option><option value="128">128 B</option><option value="255">255 B</option></select>
+      <div class="row"><button id="ltPing" class="sec" data-i18n="ping_peer">Ping peer</button><button id="ltRun" data-i18n="lt_run">Run link test</button></div>
+      <div class="kv" id="ltResult" style="margin-top:12px"></div>
+      <div class="msg" id="ltMsg"></div>
+      <p class="note" data-i18n="lt_note">Each PING is answered by a PONG of the same size. RTT includes both airtimes. This is a link test, not application throughput (stage 10).</p>
+    </div>
+    <div class="card"><h2 data-i18n="counters">LoRa counters</h2><div class="kv" id="diagCnt"></div></div>
   </section>
 
   <section id="p-system" class="hidden">
@@ -303,7 +333,7 @@ const I18N = {
     review_apply:"Review and apply", profile:"Profile", freq:"Frequency, MHz", bw:"Bandwidth, kHz",
     preamble:"Preamble, symbols", power:"Transmit power", power_dbm:"Power, dBm (2–17)",
     high_power:"High power +20 dBm (duty cycle forced to 1 %)", duty:"Duty cycle limit", calc:"Calculated",
-    apply:"Apply", cancel:"Cancel", lora_sync_note:"Both devices must use identical settings. From stage 2 changes are negotiated over the air with automatic fallback.",
+    apply:"Apply", cancel:"Cancel", lora_sync_note:"Both devices must use identical radio settings. Over-the-air negotiation with automatic fallback comes in stage 3; until then change both boards.",
     addr_plan:"Address plan", np_mgmt:"Web interface (every role)", np_ap:"Access point subnet", np_tunnel:"LoRa tunnel",
     np_note:"Every device uses the same management address. A CLIENT will NAT its Wi-Fi users into the tunnel (stage 8). The router network must not be 10.10.10.0/24.",
     captive:"Captive portal", captive_note:"Phones and laptops connecting to the access point open this page automatically (DNS answers point to 10.10.10.10, DHCP option 114, RFC 8908 API).",
@@ -341,7 +371,22 @@ const I18N = {
     note_wiz:"The device reboots with the new settings. Connect to the access point above, log in with the NEW web password and press \"Confirm\" — otherwise the previous settings are restored automatically.",
     applied_reboot:"Applied. Rebooting… Connect to \"{s}\" and open {u}. Confirm within {t}.",
     applied_live:"Applied. Confirm within {t}.", nk_bad:"Network key must be 64 hex characters.",
-    disconnected:"Connection lost, retrying…"
+    disconnected:"Connection lost, retrying…",
+    ant_banner:"LoRa transmit is OFF: confirm that an antenna is connected (LoRa page).",
+    antenna_ok:"Antenna is connected (allows transmitting)",
+    antenna_warn:"Transmitting without an antenna can damage the radio power amplifier. Screw the 433 MHz antenna on before confirming.",
+    ant_link:"Antenna and link", beacon_s:"Presence BEACON interval", ping_s:"Keepalive PING interval (SERVER)",
+    neighbours:"Neighbours", nav_neighbours:"Neighbours", th_dev:"Device", th_role:"Role", th_seen:"Seen", th_frames:"Frames / lost", th_fav:"Favorite",
+    nb_note:"Devices heard over LoRa (BEACON, PING, PONG). Favorites: devices this one will relay for (relay stage).",
+    nb_none:"Nobody heard yet.", fav_add:"Add", fav_del:"Remove", online:"online", offline:"offline", ago:"s ago",
+    lora_test:"LoRa link test", lt_count:"Number of PINGs", lt_size:"Frame size", ping_peer:"Ping peer", lt_run:"Run link test",
+    lt_note:"Each PING is answered by a PONG of the same size. RTT includes both airtimes. This is a link test, not application throughput (stage 10).",
+    lt_running:"Running… {s}/{c}", lt_started:"Started.", counters:"LoRa counters",
+    k_peer:"Peer", k_we_hear:"We hear it", k_it_hears:"It hears us", k_rtt:"RTT avg (min–max)", k_loss:"Loss (last 32 PINGs)", k_seen:"Last frame",
+    k_answered:"Answered", k_duration:"Duration", k_air2:"Airtime PING+PONG", k_tx:"TX frames / bytes / airtime", k_rx:"RX frames / bytes", k_rxerr:"CRC errors / no CRC / foreign",
+    k_drop:"Dropped: antenna / duty / queue", k_dutyused:"Airtime last hour", k_lbt:"LBT defers / TX timeouts", k_pp:"BEACON / PING / PONG sent", k_plost:"PINGs without answer",
+    k_txon:"TX", tx_off:"OFF (antenna not confirmed)", tx_on:"on", k_notsent:"Not sent (duty limit / queue)",
+    note_safe:"Saved immediately (no confirmation needed for these settings)."
   },
   ru: {
     logout:"Выйти", login_title:"Вход", password:"Пароль", login:"Войти", show:"Показать", hide:"Скрыть",
@@ -368,7 +413,7 @@ const I18N = {
     review_apply:"Проверить и применить", profile:"Профиль", freq:"Частота, МГц", bw:"Полоса, кГц",
     preamble:"Преамбула, символов", power:"Мощность передатчика", power_dbm:"Мощность, dBm (2–17)",
     high_power:"Высокая мощность +20 dBm (скважность принудительно 1 %)", duty:"Ограничение скважности", calc:"Расчёт",
-    apply:"Применить", cancel:"Отмена", lora_sync_note:"Настройки на обоих устройствах должны совпадать. С этапа 2 смена согласуется по эфиру с автоматическим откатом.",
+    apply:"Применить", cancel:"Отмена", lora_sync_note:"Радионастройки на обоих устройствах должны совпадать. Согласование по эфиру с автоматическим откатом — этап 3; до этого меняйте обе платы.",
     addr_plan:"Адресация", np_mgmt:"Веб-интерфейс (любая роль)", np_ap:"Подсеть точки доступа", np_tunnel:"LoRa-туннель",
     np_note:"У всех устройств один и тот же адрес управления. CLIENT будет транслировать (NAT) своих Wi-Fi-клиентов в туннель (этап 8). Сеть роутера не должна быть 10.10.10.0/24.",
     captive:"Captive portal", captive_note:"Телефоны и ноутбуки при подключении к точке доступа сами открывают эту страницу (DNS отвечает 10.10.10.10, DHCP option 114, RFC 8908 API).",
@@ -406,12 +451,27 @@ const I18N = {
     note_wiz:"Устройство перезагрузится с новыми настройками. Подключитесь к точке доступа выше, войдите с НОВЫМ паролем веб-интерфейса и нажмите «Подтвердить» — иначе прежние настройки вернутся автоматически.",
     applied_reboot:"Применено. Перезагрузка… Подключитесь к «{s}» и откройте {u}. Подтвердите в течение {t}.",
     applied_live:"Применено. Подтвердите в течение {t}.", nk_bad:"Ключ сети — 64 hex-символа.",
-    disconnected:"Нет связи, повтор…"
+    disconnected:"Нет связи, повтор…",
+    ant_banner:"Передача LoRa ВЫКЛЮЧЕНА: подтвердите, что антенна подключена (страница LoRa).",
+    antenna_ok:"Антенна подключена (разрешить передачу)",
+    antenna_warn:"Передача без антенны может повредить усилитель мощности радиомодуля. Прикрутите антенну 433 МГц до подтверждения.",
+    ant_link:"Антенна и канал", beacon_s:"Интервал BEACON (присутствие)", ping_s:"Интервал keepalive PING (SERVER)",
+    neighbours:"Соседи", nav_neighbours:"Соседи", th_dev:"Устройство", th_role:"Роль", th_seen:"Слышно", th_frames:"Кадров / потеряно", th_fav:"Избранное",
+    nb_note:"Устройства, услышанные по LoRa (BEACON, PING, PONG). Избранные — устройства, для которых эта плата будет ретранслятором (этап ретрансляции).",
+    nb_none:"Пока никого не слышно.", fav_add:"Добавить", fav_del:"Убрать", online:"в сети", offline:"не в сети", ago:" с назад",
+    lora_test:"Тест LoRa-канала", lt_count:"Количество PING", lt_size:"Размер кадра", ping_peer:"Ping peer", lt_run:"Запустить тест",
+    lt_note:"На каждый PING приходит PONG того же размера. RTT включает время в эфире в обе стороны. Это тест канала, а не скорость приложений (этап 10).",
+    lt_running:"Идёт… {s}/{c}", lt_started:"Запущено.", counters:"Счётчики LoRa",
+    k_peer:"Peer", k_we_hear:"Мы слышим его", k_it_hears:"Он слышит нас", k_rtt:"RTT средн. (мин–макс)", k_loss:"Потери (последние 32 PING)", k_seen:"Последний кадр",
+    k_answered:"Отвечено", k_duration:"Длительность", k_air2:"Эфир PING+PONG", k_tx:"TX кадров / байт / эфир", k_rx:"RX кадров / байт", k_rxerr:"Ошибки CRC / без CRC / чужие",
+    k_drop:"Отброшено: антенна / скважность / очередь", k_dutyused:"Эфир за последний час", k_lbt:"Ожидания LBT / таймауты TX", k_pp:"Отправлено BEACON / PING / PONG", k_plost:"PING без ответа",
+    k_txon:"TX", tx_off:"ВЫКЛ. (антенна не подтверждена)", tx_on:"вкл.", k_notsent:"Не отправлено (лимит скважности / очередь)",
+    note_safe:"Сохраняется сразу (для этих настроек подтверждение не нужно)."
   }
 };
 
 const $ = id => document.getElementById(id);
-const PAGES = ["dashboard","wifi","lora","network","security","diagnostics","system"];
+const PAGES = ["dashboard","wifi","lora","neighbours","network","security","diagnostics","system"];
 let lang = "en", cfg = null, last = null, ws = null, wsTimer = null, pendingReq = null, forceWizard = false;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -521,7 +581,8 @@ function render(s) {
       ["k_raw", l.raw_bps ? fmtBps(l.raw_bps) : "—"], ["k_air", l.airtime_255_ms ? l.airtime_255_ms.toFixed(1) + " ms" : "—"],
       ["k_thr", t("stage8")]]);
   }
-  kv("dashLink", [["k_state", s.link.state]]);
+  $("antBanner").classList.toggle("hidden", !l.present || l.tx_enabled || wizardMode());
+  renderLink(s);
   kv("netCaptive", [["k_ap_ip", s.mgmt_url], ["k_dns", String(w.dns_queries)]]);
   kv("diagSys", [["k_reset", s.reset_reason], ["k_health", s.health], ["k_uptime", fmtUptime(s.uptime_s)], ["k_heap", s.heap_free + " B"],
                  ["k_heap_min", s.heap_min + " B"], ["k_heap_big", s.heap_largest + " B"], ["k_mac", s.mac]]);
@@ -529,6 +590,64 @@ function render(s) {
     ["k_ver", "0x" + l.version.toString(16).toUpperCase().padStart(2, "0")], ["k_cfg", l.configured ? t("yes") : t("no"), l.configured ? "ok" : "bad"],
     ["k_freq_set", l.freq_hz_set ? (l.freq_hz_set / 1e6).toFixed(6) + " MHz" : "—"], ["k_err", l.error || "—"]]);
   kv("sysFw", [["k_fw", s.fw], ["k_id", s.id], ["k_role", s.role], ["k_health", s.health]]);
+}
+
+function fmtDb(v) { return (Math.round(v * 10) / 10).toFixed(1); }
+
+function renderLink(s) {
+  const k = s.link, p = k.peer, rows = [["k_state", k.state, k.state === "up" ? "ok" : "warn"]];
+  if (p) {
+    rows.push(["k_peer", p.name + " · " + p.id + " · " + p.role]);
+    rows.push(["k_we_hear", p.rssi + " dBm · SNR " + fmtDb(p.snr) + " dB"]);
+    if (p.remote_rssi !== undefined) rows.push(["k_it_hears", p.remote_rssi + " dBm · SNR " + fmtDb(p.remote_snr) + " dB"]);
+    if (p.rtt_ms >= 0) rows.push(["k_rtt", p.rtt_avg_ms + " ms (" + p.rtt_min_ms + "–" + p.rtt_max_ms + ")"]);
+    else if (p.peer_rtt_ms >= 0) rows.push(["k_rtt", p.peer_rtt_ms + " ms"]);
+    const loss = p.loss_pct >= 0 ? p.loss_pct : p.peer_loss_pct;
+    if (loss >= 0) rows.push(["k_loss", loss + " %", loss > 10 ? "bad" : loss > 0 ? "warn" : "ok"]);
+    rows.push(["k_seen", p.age_s + t("ago")]);
+  }
+  kv("dashLink", rows);
+
+  const x = s.lora.stats || {}, c = k.counters || {};
+  if (s.lora.stats) {
+    kv("diagCnt", [["k_txon", s.lora.tx_enabled ? t("tx_on") : t("tx_off"), s.lora.tx_enabled ? "ok" : "bad"],
+      ["k_tx", x.tx_frames + " / " + x.tx_bytes + " B / " + (x.tx_airtime_ms / 1000).toFixed(1) + " s"],
+      ["k_rx", x.rx_frames + " / " + x.rx_bytes + " B"],
+      ["k_rxerr", x.rx_crc_err + " / " + x.rx_no_crc + " / " + c.rx_foreign],
+      ["k_drop", x.tx_drop_antenna + " / " + x.tx_drop_duty + " / " + x.tx_drop_queue],
+      ["k_dutyused", (x.duty_used_ms / 1000).toFixed(1) + " s" + (x.duty_budget_ms ? " / " + (x.duty_budget_ms / 1000) + " s" : "")],
+      ["k_lbt", x.lbt_defer + " / " + x.tx_timeout],
+      ["k_pp", c.beacons_tx + " / " + c.pings_tx + " / " + c.pongs_tx], ["k_plost", String(c.pings_lost)]]);
+  }
+  const tst = k.test;
+  if (tst) {
+    const r = [["k_answered", tst.received + " / " + tst.sent + " (" + tst.count + " × " + tst.size + " B)",
+                tst.sent && tst.received < tst.sent ? "warn" : "ok"]];
+    if (tst.received) {
+      r.push(["k_rtt", tst.rtt_avg_ms + " ms (" + tst.rtt_min_ms + "–" + tst.rtt_max_ms + ")"],
+             ["k_we_hear", tst.rssi + " dBm · SNR " + fmtDb(tst.snr) + " dB"],
+             ["k_it_hears", tst.remote_rssi + " dBm · SNR " + fmtDb(tst.remote_snr) + " dB"]);
+    }
+    r.push(["k_air2", tst.airtime_ms + " ms"]);
+    if (!tst.running) r.push(["k_duration", (tst.duration_ms / 1000).toFixed(1) + " s"]);
+    if (tst.tx_dropped) r.push(["k_notsent", String(tst.tx_dropped), "bad"]);
+    kv("ltResult", r);
+    if (tst.running) msg("ltMsg", t("lt_running", { s: tst.sent, c: tst.count }), "warn");
+    else if (tst.error) msg("ltMsg", tst.error, "bad");
+    else if ($("ltMsg").textContent.indexOf("…") >= 0) msg("ltMsg", "");
+  }
+
+  const nb = s.neighbours || [];
+  $("nbBody").innerHTML = nb.length ? nb.map(n =>
+    `<tr><td>${esc(n.name)}<br>${esc(n.id)}</td><td>${esc(n.role)}</td><td>${n.rssi} dBm<br>${fmtDb(n.snr)} dB</td>` +
+    `<td class="${n.online ? "ok" : "warn"}">${esc(t(n.online ? "online" : "offline"))}<br>${n.age_s}${esc(t("ago"))}</td>` +
+    `<td>${n.rx_frames} / ${n.rx_lost}</td>` +
+    `<td><button class="small ${n.fav ? "" : "sec"}" data-fav="${esc(n.id)}" data-on="${n.fav ? 0 : 1}">${n.fav ? "★ " + esc(t("fav_del")) : "☆ " + esc(t("fav_add"))}</button></td></tr>`
+  ).join("") : `<tr><td colspan="6">${esc(t("nb_none"))}</td></tr>`;
+  $("nbBody").querySelectorAll("button[data-fav]").forEach(b => b.onclick = async () => {
+    try { await api("/api/neighbours/favorite", { id: b.dataset.fav, fav: b.dataset.on === "1" }); msg("nbMsg", t("saved"), "ok"); }
+    catch (e) { msg("nbMsg", e.message, "bad"); }
+  });
 }
 
 function opts(sel, list, val) { $(sel).innerHTML = list.map(([v, txt]) => `<option value="${v}">${esc(txt)}</option>`).join(""); if (val !== undefined) $(sel).value = String(val); }
@@ -560,6 +679,9 @@ function fillForms() {
   $("sync").value = l.sync_word.toString(16).toUpperCase().padStart(2, "0");
   opts("pwr", Array.from({ length: 16 }, (_, i) => [i + 2, (i + 2) + " dBm"]), Math.min(l.power_dbm, 17));
   $("hp").checked = l.high_power; $("duty").value = String(l.duty_limit);
+  $("ant").checked = !!l.antenna_ok;
+  $("beaconS").value = String(l.beacon_s); if ($("beaconS").value !== String(l.beacon_s)) { $("beaconS").insertAdjacentHTML("beforeend", `<option value="${l.beacon_s}">${l.beacon_s} s</option>`); $("beaconS").value = String(l.beacon_s); }
+  $("pingS").value = String(l.ping_s); if ($("pingS").value !== String(l.ping_s)) { $("pingS").insertAdjacentHTML("beforeend", `<option value="${l.ping_s}">${l.ping_s} s</option>`); $("pingS").value = String(l.ping_s); }
   $("nkFp").textContent = cfg.security.net_key_set ? cfg.security.net_key_fp : "—";
   roleForms();
   loraFormState();
@@ -574,7 +696,8 @@ function loraFormState() {
   ["sf", "bw", "cr", "pre"].forEach(id => $(id).disabled = !custom);
   const hp = $("hp").checked;
   $("pwr").disabled = hp; $("duty").disabled = hp;
-  if (hp) $("duty").value = "2";
+  if (hp) { if ($("duty").dataset.keep === undefined) $("duty").dataset.keep = $("duty").value; $("duty").value = "2"; }
+  else if ($("duty").dataset.keep !== undefined) { $("duty").value = $("duty").dataset.keep; delete $("duty").dataset.keep; }
   const sf = +$("sf").value, bw = +$("bw").value, cr = +$("cr").value, pre = +$("pre").value, f = parseFloat($("freq").value) * 1e6;
   kv("loraCalc", [["k_raw", fmtBps(rawBps(sf, bw, cr))], ["k_air", airtimeMs(sf, bw, cr, pre, 255).toFixed(1) + " ms"],
                   ["k_air40", airtimeMs(sf, bw, cr, pre, 40).toFixed(1) + " ms"]]);
@@ -603,7 +726,8 @@ function openModal(preview, body, endpoint, passText, wizard) {
   $("mPass").type = "password";
   const eye = $("mPassRow").querySelector("button.eye"); if (eye) eye.textContent = t("show");
   $("mPass").value = passText ? passText : t("pass_unchanged") + (last && last.recovery.active ? " " + t("pass_recovery") : "");
-  $("mNote").textContent = t(wizard ? "note_wiz" : (preview.reboot ? "note_reboot" : "note_live"));
+  $("mNote").textContent = t(wizard ? "note_wiz" : preview.confirm === false ? "note_safe" : (preview.reboot ? "note_reboot" : "note_live"));
+  $("mTimeout").parentElement && ($("mTimeout").disabled = preview.confirm === false);
   msg("mMsg", "");
   $("mApply").disabled = false;
   $("modal").classList.remove("hidden");
@@ -619,7 +743,7 @@ async function doApply() {
   try {
     const r = await api(r0.endpoint === "setup" ? "/api/setup" : "/api/apply", body);
     const reboot = r0.endpoint === "setup" || r.reboot;
-    const text = reboot ? t("applied_reboot", { s: r.after.ssid, u: r.after.url, t: mmss(timeout) }) : t("applied_live", { t: mmss(timeout) });
+    const text = r.confirm === false ? t("saved") : reboot ? t("applied_reboot", { s: r.after.ssid, u: r.after.url, t: mmss(timeout) }) : t("applied_live", { t: mmss(timeout) });
     closeModal();
     msg(r0.msgId, text, "ok");
     if (r0.endpoint === "setup") { ["wApPass", "wApPass2", "wWebPass", "wWebPass2", "wStaPass", "wNkHex"].forEach(i => $(i).value = ""); }
@@ -703,11 +827,13 @@ function bind() {
       if (!/^[0-9a-fA-F]{64}$/.test(hex)) return msg("wMsg", t("nk_bad"), "bad");
       body.net_key = { hex };
     }
+    body.antenna_ok = $("wAnt").checked;
     if (body.role === "SERVER" && $("wStaSsid").value.trim()) body.uplink = { ssid: $("wStaSsid").value.trim(), pass: $("wStaPass").value };
     const changes = [["role", cfg.role, body.role], ["ap_ssid", cfg.wifi.ap_ssid, body.ap_ssid], ["ap_pass", "••••", "••••"], ["web_pass", "••••", "••••"]];
     if (body.name) changes.push(["name", cfg.name || "—", body.name]);
     if (body.net_key) changes.push(["net_key", cfg.security.net_key_set ? cfg.security.net_key_fp : "—", nk === "gen" ? "new" : "pasted"]);
     if (body.uplink) changes.push(["uplink", cfg.wifi.sta_ssid || "—", body.uplink.ssid]);
+    changes.push(["antenna", cfg.lora.antenna_ok ? "yes" : "no", body.antenna_ok ? "yes" : "no"]);
     openModal({ changes: changes.map(([key, from, to]) => ({ key, from, to })), reboot: true,
                 after: { ssid: body.ap_ssid, url: "http://10.10.10.10/", ap_on: true, role: body.role } },
               body, "setup", body.ap_pass, true);
@@ -743,11 +869,18 @@ function bind() {
   $("loraApply").onclick = () => {
     const sync = parseInt($("sync").value, 16);
     const l = { profile: $("profile").value, freq_hz: Math.round(parseFloat($("freq").value) * 1e6), sync_word: isNaN(sync) ? -1 : sync,
-                power_dbm: +$("pwr").value, high_power: $("hp").checked, duty_limit: +$("duty").value };
+                power_dbm: +$("pwr").value, high_power: $("hp").checked,
+                duty_limit: $("hp").checked ? cfg.lora.duty_limit : +$("duty").value };
     if (l.profile === "CUSTOM") Object.assign(l, { sf: +$("sf").value, bw_hz: +$("bw").value, cr: +$("cr").value, preamble: +$("pre").value });
-    preview({ lora: l }, "lora", "");
+    l.ping_s = +$("pingS").value; l.beacon_s = +$("beaconS").value;
+    preview({ lora: l, antenna_ok: $("ant").checked }, "lora", "");
   };
 
+  const linkTest = async (count, size) => {
+    try { await api("/api/link/test", { count, size }); msg("ltMsg", t("lt_started"), "warn"); } catch (e) { msg("ltMsg", e.message, "bad"); }
+  };
+  $("ltPing").onclick = () => linkTest(1, 32);
+  $("ltRun").onclick = () => linkTest(+$("ltCount").value, +$("ltSize").value);
   $("mApply").onclick = doApply;
   $("mCancel").onclick = closeModal;
 

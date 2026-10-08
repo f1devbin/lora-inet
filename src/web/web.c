@@ -21,6 +21,7 @@
 #include "freertos/semphr.h"
 #include "net/net_plan.h"
 #include "net/wifi_mgr.h"
+#include "link/link.h"
 #include "radio/radio_ctl.h"
 
 static const char *TAG = "web";
@@ -452,6 +453,9 @@ static esp_err_t h_config_get(httpd_req_t *req)
     cJSON_AddNumberToObject(l, "power_dbm", c.lora.power_dbm);
     cJSON_AddBoolToObject(l, "high_power", c.lora.high_power);
     cJSON_AddNumberToObject(l, "duty_limit", c.duty_limit);
+    cJSON_AddBoolToObject(l, "antenna_ok", c.antenna_ok);
+    cJSON_AddNumberToObject(l, "ping_s", c.ping_interval_s);
+    cJSON_AddNumberToObject(l, "beacon_s", c.beacon_interval_s);
 
     cJSON *s = cJSON_AddObjectToObject(o, "security");
     cJSON_AddBoolToObject(s, "web_pass_default", c.web_pass_is_default);
@@ -470,9 +474,16 @@ static esp_err_t h_config_get(httpd_req_t *req)
 typedef struct {
     cJSON *changes;     // [{key, from, to}]
     bool   reboot;      // role / AP / management changes need a reboot
-    bool   radio;       // radio parameters changed (applied live)
+    bool   radio;       // radio parameters / TX gate changed (applied live)
+    bool   lora_params; // radio parameters changed: may cut the link -> confirm + rollback
     bool   ap_pass_changed;
 } change_set_t;
+
+// Changes that can cut off access go through apply-with-rollback; the rest is saved directly.
+static bool change_dangerous(const change_set_t *cs)
+{
+    return cs->reboot || cs->lora_params;
+}
 
 static void add_change(change_set_t *cs, const char *key, const char *from, const char *to)
 {
@@ -549,8 +560,23 @@ static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_
         return "the management AP can only be turned off on a SERVER with a configured router uplink";
     }
 
+    if (json_bool(j, "antenna_ok", &b)) {
+        cand->antenna_ok = b;
+    }
     const cJSON *l = cJSON_GetObjectItemCaseSensitive(j, "lora");
     if (cJSON_IsObject(l)) {
+        if (json_num(l, "ping_s", &v)) {
+            if (v != 0 && (v < 2 || v > 255)) {
+                return "keepalive PING interval must be 0 (off) or 2..255 s";
+            }
+            cand->ping_interval_s = (uint8_t)v;
+        }
+        if (json_num(l, "beacon_s", &v)) {
+            if (v != 0 && (v < 5 || v > 255)) {
+                return "BEACON interval must be 0 (off) or 5..255 s";
+            }
+            cand->beacon_interval_s = (uint8_t)v;
+        }
         lora_params_t p = cand->lora;
         const char *prof = json_str(l, "profile");
         int profile = prof ? lora_profile_from_name(prof) : cand->lora_profile;
@@ -650,6 +676,22 @@ static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_
         lora_desc(cand, z, sizeof(z));
         add_change(cs, "lora", a, z);
         cs->radio = true;
+        cs->lora_params = true;
+    }
+    if (cand->antenna_ok != cur->antenna_ok) {
+        add_change(cs, "antenna", cur->antenna_ok ? "confirmed (TX on)" : "not confirmed (TX off)",
+                   cand->antenna_ok ? "confirmed (TX on)" : "not confirmed (TX off)");
+        cs->radio = true;
+    }
+    if (cand->ping_interval_s != cur->ping_interval_s) {
+        snprintf(a, sizeof(a), "%u s", cur->ping_interval_s);
+        snprintf(z, sizeof(z), "%u s", cand->ping_interval_s);
+        add_change(cs, "ping_interval", a, z);
+    }
+    if (cand->beacon_interval_s != cur->beacon_interval_s) {
+        snprintf(a, sizeof(a), "%u s", cur->beacon_interval_s);
+        snprintf(z, sizeof(z), "%u s", cand->beacon_interval_s);
+        add_change(cs, "beacon_interval", a, z);
     }
     return NULL;
 }
@@ -698,9 +740,27 @@ static esp_err_t apply_common(httpd_req_t *req, bool commit)
         cJSON *o = cJSON_CreateObject();
         cJSON_AddItemToObject(o, "changes", cs.changes);
         cJSON_AddBoolToObject(o, "reboot", cs.reboot);
+        cJSON_AddBoolToObject(o, "confirm", change_dangerous(&cs));
         cJSON_AddNumberToObject(o, "timeout_s", timeout_s);
         add_after(o, &cand, &cs);
         res = send_json(req, o);
+    } else if (!change_dangerous(&cs)) {
+        // Name, antenna confirmation, link intervals: no rollback needed.
+        if (config_update(&cand) != ESP_OK) {
+            cJSON_Delete(cs.changes);
+            res = send_error(req, "500 Internal Server Error", "saving failed");
+        } else {
+            if (cs.radio) {
+                radio_ctl_apply(&cand);
+            }
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddBoolToObject(o, "ok", true);
+            cJSON_AddItemToObject(o, "changes", cs.changes);
+            cJSON_AddBoolToObject(o, "reboot", false);
+            cJSON_AddBoolToObject(o, "confirm", false);
+            add_after(o, &cand, &cs);
+            res = send_json(req, o);
+        }
     } else if (safe_apply_begin(&cand, timeout_s) != ESP_OK) {
         cJSON_Delete(cs.changes);
         res = send_error(req, "500 Internal Server Error", "saving failed");
@@ -712,6 +772,7 @@ static esp_err_t apply_common(httpd_req_t *req, bool commit)
         cJSON_AddBoolToObject(o, "ok", true);
         cJSON_AddItemToObject(o, "changes", cs.changes);
         cJSON_AddBoolToObject(o, "reboot", cs.reboot);
+        cJSON_AddBoolToObject(o, "confirm", true);
         cJSON_AddNumberToObject(o, "timeout_s", timeout_s);
         add_after(o, &cand, &cs);
         res = send_json(req, o);
@@ -927,6 +988,83 @@ static esp_err_t h_setup(httpd_req_t *req)
     cJSON_Delete(j);
     memset(&cur, 0, sizeof(cur));
     memset(&cand, 0, sizeof(cand));
+    return res;
+}
+
+// ---------------------------------------------------------------- link (stage 2)
+
+static esp_err_t h_link_test(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    double count = 1, size = LINK_PING_MIN_FRAME;
+    json_num(j, "count", &count);
+    json_num(j, "size", &size);
+    cJSON_Delete(j);
+    const char *why = NULL;
+    if (link_test_start((uint16_t)count, (uint16_t)size, &why) != ESP_OK) {
+        return send_error(req, "409 Conflict", why ? why : "cannot start");
+    }
+    return send_ok(req, false);
+}
+
+static bool parse_mac_hex(const char *s, uint8_t mac[6])
+{
+    if (!s || strlen(s) != 12) {
+        return false;
+    }
+    for (int i = 0; i < 6; i++) {
+        int hi = hex_nibble(s[2 * i]), lo = hex_nibble(s[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        mac[i] = (uint8_t)(hi << 4 | lo);
+    }
+    return true;
+}
+
+// Favorites: devices this one will relay for (relay stage). Not dangerous: saved directly.
+static esp_err_t h_favorite(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    uint8_t mac[6];
+    bool fav = true;
+    bool ok_id = parse_mac_hex(json_str(j, "id"), mac);
+    json_bool(j, "fav", &fav);
+    cJSON_Delete(j);
+    if (!ok_id) {
+        return send_error(req, "400 Bad Request", "id must be 12 hex characters");
+    }
+    app_config_t c;
+    config_get(&c);
+    int idx = -1;
+    for (int i = 0; i < c.fav_count && i < CFG_FAV_MAX; i++) {
+        if (memcmp(c.favorites[i], mac, 6) == 0) {
+            idx = i;
+        }
+    }
+    esp_err_t res;
+    if (fav && idx < 0 && c.fav_count >= CFG_FAV_MAX) {
+        res = send_error(req, "409 Conflict", "favorites list is full (16)");
+    } else {
+        if (fav && idx < 0) {
+            memcpy(c.favorites[c.fav_count++], mac, 6);
+        } else if (!fav && idx >= 0) {
+            memmove(c.favorites[idx], c.favorites[idx + 1], (size_t)(c.fav_count - idx - 1) * 6);
+            c.fav_count--;
+            memset(c.favorites[c.fav_count], 0, 6);
+        }
+        res = config_update(&c) == ESP_OK ? send_ok(req, false)
+                                          : send_error(req, "500 Internal Server Error", "saving failed");
+    }
+    memset(&c, 0, sizeof(c));
     return res;
 }
 
@@ -1175,7 +1313,7 @@ esp_err_t web_start(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;           // PBKDF2 + cJSON
-    cfg.max_uri_handlers = 40;
+    cfg.max_uri_handlers = 44;
     cfg.lru_purge_enable = true;
     cfg.close_fn = on_sock_close;
     cfg.recv_wait_timeout = 10;
@@ -1204,6 +1342,8 @@ esp_err_t web_start(void)
         { .uri = "/api/security/netkey/show", .method = HTTP_POST, .handler = h_netkey_show },
         { .uri = "/api/system/reboot",        .method = HTTP_POST, .handler = h_reboot },
         { .uri = "/api/system/factory-reset", .method = HTTP_POST, .handler = h_factory_reset },
+        { .uri = "/api/link/test",            .method = HTTP_POST, .handler = h_link_test },
+        { .uri = "/api/neighbours/favorite",  .method = HTTP_POST, .handler = h_favorite },
         { .uri = "/ws",                       .method = HTTP_GET,  .handler = h_ws, .is_websocket = true },
         // Captive portal
         { .uri = "/captive-portal/api",       .method = HTTP_GET,  .handler = h_portal_api },
