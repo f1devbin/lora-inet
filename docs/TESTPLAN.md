@@ -34,6 +34,7 @@ Losing the configuration on a remote board means losing the board (network key, 
 | H5 | OTA update to an image that fails the self-check (test build with a forced failure) | `self-check failed, rolling back`, previous slot boots, config still readable (via `blob_prev` / core keys) |
 | H6 | OTA update to an image that crashes during start-up | bootloader returns to the previous slot (image never confirmed) |
 | H7 | Radio / Wi-Fi / web start-up | self-check items all OK in the boot log |
+| H9 | Migration v5 → v6 | survey off, interval 3 s |
 | H8 | Migration v4 → v5 | `antenna_ok` = no (TX off) until confirmed; ping/beacon intervals 10 / 30 s |
 
 ## Access protection
@@ -65,6 +66,25 @@ Every measurement records its **conditions**: distance, power, obstacles / line 
 | L8 | Web UI: Dashboard link card, Neighbours (favorite on/off), Diagnostics link test | bench | 2 dBm | none | values match `neigh` / `radio show` |
 
 Bench numbers (L3) check the implementation, not the radio range: at 10 cm the link budget is enormous and losses come only from collisions or bugs.
+
+## Coverage survey
+
+| # | Check | Expected |
+|---|-------|----------|
+| S1 | Display readability: indoor, in direct sunlight, at arm's length (CLIENT survey screen, SERVER client list) | big values readable; note what is not |
+| S2 | Battery operation: CLIENT on a charged 18650 / LiPo, survey on for 1 h | no reboot; battery % falls plausibly; note the runtime estimate |
+| S3 | Start without a card | log `journal on internal flash`, display `F<n>`, web "No SD card — buffer n/4096" |
+| S4 | Start with a FAT32 card | file `survey/survey_*.csv` created, display `SD`, web shows the file name |
+| S5 | Remove the card while the survey runs | no crash; switch to the flash buffer with a warning; the CSV on the card is readable on a PC up to the last sync (≤ 5 s missing) |
+| S6 | Insert the card again | within 30 s a new session file on the card |
+| S7 | Full card (fill it with a dummy file, < 1 MB free) | flash buffer + "SD card error or full" warning, survey continues |
+| S8 | Flash over USB **with a card inserted**, and cold start (power off/on) with the card, on both boards | record whether flashing and booting work; if not, README/HARDWARE say "remove the card for flashing" |
+| S9 | Power cut during the survey (unplug) | SD: last ≤ 5 s missing, file readable; flash: ≤ 16 records / 30 s missing, export works |
+| S10 | Export: web CSV/JSON of the flash buffer, SD file download, delete | JSON parses, CSV opens in a spreadsheet, notes with special characters are cleaned |
+| S11 | Clock: open the web UI on the phone | `time` record in the journal; earlier rows of the session get absolute times in the export and the map |
+| S12 | Map: walk with a GPX logger, `tools/coverage_map.py` with the SD file and the track | points on the walked path, colours plausible, NO LINK points where the display said so; `python3 tests/tools/test_coverage_map.py` passes |
+| S13 | Board with a broken display (CE18 as CLIENT) | LED patterns 1/2/3 flashes follow the level |
+| S14 | Duty limit 1 % on a slow profile | display `DUTY LIMIT: skip`, `skip` rows in the journal |
 
 ## Self-check after OTA (rollback)
 

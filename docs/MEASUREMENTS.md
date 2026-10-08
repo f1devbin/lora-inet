@@ -16,6 +16,10 @@ Relays on the same frequency multiply airtime per delivered frame by (hops + 1):
 
 ## Results
 
+### 2026-10-08 — survey mode, first run (bench)
+
+Firmware 0.3.0-survey, both boards on the table (~10 cm), FAST, 2 dBm, no SD card (flash buffer). CLIENT: 26 PINGs in 80 s, 26 answers, ↓ −32 dBm / 5.2 dB, ↑ −32 dBm / 5.2 dB, RTT 43 ms, level 4. Flash export: 78 records, CSV and JSON valid. Free heap with survey + journal + SD driver: 158 KB (min 143 KB).
+
 ### 2026-10-08 — firmware 0.2.0-stage2 (pre-release), bench link test
 
 Conditions: both boards (T3 V1.6.1, stock 433 MHz antennas) on one table, antennas ~10 cm apart, indoor, no obstacles; **2 dBm**, 434.300 MHz, CR 4/5, preamble 8, sync 0x37. `lora test <count> <size>` (each PING answered by a PONG of the same size). Losses marked † are single collisions with the other board's own BEACON / keepalive at the start of a test (stage-2 contention, see PROTOCOL.md), not radio errors.

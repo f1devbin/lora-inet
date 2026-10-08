@@ -89,6 +89,10 @@ Rules:
 
 Medium access in stage 2 is listen-before-talk only (wait while a preamble/header is being received, max 1 s). Collisions between one device's `BEACON`/keepalive and the other's test exchange are still possible and show as occasional single losses; the server-polled access of stage 3 removes them.
 
+### Coverage survey
+
+Uses the stage-2 `PING`/`PONG` unchanged: a 32-byte `PING` from the CLIENT (`to` = server, or zeros if the server was not heard recently), the server's `PONG` carries how it received the `PING` (`rssi`, `snr_q4`), so both directions are measured. No new fields; protocol version stays 1.
+
 ## Addressing and registration
 
 - Device identity: base eFuse MAC (6 bytes, not a secret).

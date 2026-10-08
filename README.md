@@ -108,6 +108,7 @@ Dangerous changes — role, AP name/password/channel, turning the management AP 
 | `antenna show\|yes\|no` | confirm the antenna (enables transmitting) |
 | `radio show`, `radio power <2..17>`, `radio profile fast\|balanced\|range` | radio state and counters; power / profile applied at once (both boards!) |
 | `neigh` | neighbour table: RSSI/SNR, RTT, loss |
+| `survey on\|off\|show`, `survey mark [note]`, `sd` | coverage survey, journal state, SD card |
 | `lora ping`, `lora test [count] [size]` | one PING / link test to the peer (32–255 B frames) |
 
 Passwords are printed only by an explicit `show` command, never in the boot log. Recovery mode over USB: `./venv/bin/python tools/quick_reset.py <port> 3`.
@@ -143,9 +144,40 @@ Commands have the highest priority on air and are acknowledged over LoRa. Values
 
 ## Web UI
 
-Pages: Dashboard, Wi-Fi, LoRa, Neighbours, Network, Security, Diagnostics, System (later: MQTT). English and Russian. High-contrast dark theme, large fonts, works on phones. Live status over WebSocket.
+Pages: Dashboard, Survey, Wi-Fi, LoRa, Neighbours, Network, Security, Diagnostics, System (later: MQTT). English and Russian. High-contrast dark theme, large fonts, works on phones. Live status over WebSocket.
 
 Screenshots will be added after hardware testing of stage 1.
+
+## Coverage survey (walk test)
+
+Walk around with the CLIENT board on a battery and see the link to the SERVER on its display; afterwards build a coverage map from the journal and a phone GPS track.
+
+**On the board**
+
+- CLIENT display (survey mode): first line big — **↓ server → me** RSSI and SNR of the last answer; second line **↑ me → server** (how the server heard my PING; links are often asymmetric) and the loss of the last 20 PINGs; level bar 0–5 (SNR margin over the demodulation limit of the spreading factor, the weaker direction counts); seconds since the last answer. No answer for 3 intervals: big **NO LINK**. Bottom line: profile, power, battery %, journal (`SD` or `F<records>` in the internal buffer); `DUTY LIMIT: skip` when a PING was skipped by the duty-cycle limit.
+- SERVER display: clients two per page (name, seconds ago, RSSI / SNR as heard by the server), pages change every 4 s.
+- LED (also for a board with a broken display): one flash per answer = good (level 4–5), two = medium (2–3), three = poor (0–1).
+- PING interval: 3 s by default, raised automatically on slow profiles so PING+PONG use at most 10 % airtime (RANGE: 9 s). Survey with the **same profile and power** as in real operation; they are on the display.
+
+**Journal**
+
+- **microSD card (recommended)**: one CSV file per session in `survey/` on the card (`survey_YYYYMMDD_HHMMSS.csv` in UTC, `survey_sNNNN.csv` while the clock is not set). Written through a buffer and synced every 5 s: a power cut loses at most the last few points. FAT32 only (ESP-IDF 6.1 has no exFAT): cards up to 32 GB work as sold, larger ones must be reformatted to FAT32. The card can be inserted or removed while running: a write error or a full card switches to the internal buffer without stopping the survey, the card is retried every 30 s.
+- **Without a card**: ring buffer in the internal flash, 4096 records (the 128 KB left after the two firmware slots), oldest overwritten, written in batches of 16 to limit flash wear (a power cut can lose up to 16 points / 30 s). Shown as `F<n>` on the display and "No SD card — buffer n/4096" in the web UI.
+- The clock is set from the phone's browser whenever you open the web UI (the board has no clock battery). Records written before that get their time from the sync record of the same session.
+- Web page **Survey**: big live values, survey on/off and interval, **Mark point** with a note, journal status, download of the internal buffer (CSV, JSON) and of the SD files (CSV), delete SD files, clear the buffer. The SERVER keeps its own journal (`rx` rows: every PING it received) for cross-checking.
+
+**Step by step**
+
+1. Both boards on the profile and power you will use; antenna confirmed. SERVER at its final place.
+2. CLIENT: insert a FAT32 microSD card (optional), power it from a battery.
+3. Phone: join `LoRaGW-XXXX` of the CLIENT, open `http://10.10.10.10/` → **Survey** (this also sets the board clock) → *Survey mode on* → Save. Or over USB: `survey on`.
+4. Start a GPS track on the phone (OsmAnd, GPSLogger, any GPX logger).
+5. Walk. Use *Mark point* (web) for interesting places, with a note.
+6. Back home: download the CSV (Survey page, or take the SD card) and export the GPX track.
+7. Build the map: `python3 tools/coverage_map.py survey_20261008_101500.csv track.gpx -o map.html [--geojson map.geojson] [--color level|rssi|snr]` — open `map.html` in a browser (tiles from OpenStreetMap need Internet).
+8. `survey off` (or uncheck in the web UI) to return to normal operation.
+
+**Flashing with a card inserted**: the card's MISO line is GPIO2, a strapping pin of the ESP32 (GPIO15 = MOSI is one too). If flashing over USB fails with a card inserted, remove the card for flashing (see [docs/HARDWARE.md](docs/HARDWARE.md#microsd)).
 
 ## Antenna
 
@@ -176,6 +208,7 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 |---|-------|--------|
 | 1 | Hardware, NVS config, role, failsafe AP, web UI, OLED, factory reset, access protection | done |
 | 2 | LoRa link: PING/PONG, RSSI/SNR/RTT/loss, neighbour list, duty-cycle limiter, antenna gate | **done (bench-tested)** |
+| 2a | Coverage survey: big-font display, two-way RSSI/SNR, journal on microSD / flash, map tool | **done** |
 | 3 | Reliable transport: priority queues, seq, selective ACK, window, fragmentation | planned |
 | 4 | Encryption (AES-128-GCM, HKDF session keys), JOIN, client allowlist | planned |
 | 5 | Data channel, SERVER side: MQTT client, availability and link metrics, HA discovery | planned |

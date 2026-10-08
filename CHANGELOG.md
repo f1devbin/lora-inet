@@ -4,6 +4,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added — coverage survey
+- Survey mode (web, `survey on|off`): CLIENT PINGs the server (3 s, ≤ 10 % airtime, duty limit respected and shown), both directions measured, loss of the last 20, level 0–5, LED flash patterns; SERVER logs received PINGs and lists clients on its display.
+- Big-font OLED survey screens (scale 3, ↑↓ glyphs), NO LINK indication.
+- Journal: microSD (FAT32, CSV per session, fsync every 5 s, hot removal/insertion, fallback to flash on errors / full card) or a 4096-record ring in the internal flash (new `survey` partition, batched writes). Web export CSV/JSON, SD file list/download/delete, point marking with notes, clock set from the browser.
+- `tools/coverage_map.py`: CSV + GPX → Leaflet/OSM HTML map (and GeoJSON); test `tests/tools/test_coverage_map.py`.
+- Config v6: `survey_on`, `survey_interval_s`.
+
+### Fixed
+- SPI DMA channels assigned explicitly (LoRa CH1, SD CH2): with `AUTO` the second bus failed and ESP-IDF crashed in its error path.
+- `status` task stack 4096 → 6144 (overflow with the survey screen).
+
+
 ### Added — stage 2 (LoRa link)
 - SX127x TX/RX: continuous receive with DIO0 interrupt, packet RSSI/SNR (LF port formula), CRC check, listen before talk.
 - Radio task: TX queue, antenna gate, duty-cycle limiter (1-hour sliding window), counters.

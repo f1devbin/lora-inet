@@ -55,6 +55,15 @@ How to tell:
 - Never transmit without an antenna. The firmware enforces this: no frame is sent until the antenna is confirmed in the settings (`antenna_ok`, config v5; wizard, LoRa page or `antenna yes`).
 - Bench tests with boards next to each other: 2 dBm. Measured at ~10 cm: RSSI −32 dBm, SNR 5–8 dB, no CRC errors caused by overload (docs/MEASUREMENTS.md).
 
+## microSD
+
+Slot on the board, own SPI bus (HSPI / `SPI2_HOST`), pins from LilyGO `utilities.h` (T3 V1.6): CS 13, MOSI 15, SCK 14, MISO 2. LoRa is on VSPI (`SPI3_HOST`, 5/19/27/18): the buses do not share pins, no SPI mutex between them is needed. ESP32 classic has only two SPI DMA channels; they are assigned explicitly (LoRa CH1, SD CH2) — with `SPI_DMA_CH_AUTO` for both the second allocation failed and ESP-IDF 6.1 crashed in its error path (`spicommon_dma_chan_free`).
+
+- No card-detect pin: mounted at start, re-mounted after write errors (every 30 s while a survey runs) and when the web UI lists the files.
+- FAT32 only (ESP-IDF 6.1 builds FatFs with `FF_FS_EXFAT = 0`). Long file names are enabled. The firmware never formats a card.
+- **Strapping pins**: GPIO2 (MISO) must be low/floating to enter the download mode, GPIO15 (MOSI) controls boot messages. A card's pull-ups can prevent flashing over USB. Verified status: see TESTPLAN S8 (to be filled in after testing with a card in both boards). Until then: **remove the card before flashing**.
+- Clock: 10 MHz (plenty for logging, tolerant of cheap cards).
+
 ## Power consumption *(to be measured)*
 
 Relevant for the planned RELAY-ONLY role on battery/solar. The LoRa receiver must stay on to forward frames; Wi-Fi is off in that role. Measured currents will be added to [MEASUREMENTS.md](MEASUREMENTS.md).

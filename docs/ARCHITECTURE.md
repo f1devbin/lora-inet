@@ -46,6 +46,13 @@ The AP subnet is announced with a captive-portal DNS (all A queries → 10.10.10
 
 A router LAN that is itself 10.10.10.0/24 cannot be used as SERVER uplink (same subnet on both interfaces); this is detected, shown in the web UI and on the OLED (`SUBNET CONFLICT`). 10.218.0.0/24 was chosen to avoid typical home LANs, Docker, libvirt, k3s and CGNAT/VPN overlays.
 
+## Coverage survey
+
+- `app/survey.c`: CLIENT sends a 32-byte PING to the server every survey interval (≥ 3 s, PING+PONG ≤ 10 % airtime); a PING that does not fit the duty-cycle budget is skipped and logged. PONGs already carry the server's RSSI/SNR of the PING (stage 2), so both directions are measured without a protocol change. Loss window 20, level 0–5 from the SNR margin over the SF limit (SF7 −7.5 dB … SF12 −20 dB, weaker direction), LED flash patterns. SERVER logs every PING it receives.
+- `app/survey_log.c`: journal task (queue of 12, priority 2). Backends: SD card CSV per session (buffered, fsync every 5 s) or the flash ring (`survey` partition at 0x3E0000, 128 KB = 4096 × 32-byte records with CRC16, batches of 16, sector erased once per 4096 records). Switches to flash on SD errors / full card, retries the card every 30 s. Export of the flash ring to CSV/JSON fixes relative times from the session's `time` record.
+- Display: dedicated survey screens (big font, scale 3, tight spacing; ↑↓ glyphs), the normal screen otherwise. The `status` task stack is 6144 bytes (4096 overflowed with the survey screen).
+- Clock: set from the browser (`POST /api/time`) when the web UI is open; ESP-IDF keeps it across software restarts, not across power-on.
+
 ## Access protection
 
 - **Management AP in every role**; switching it off is a separate setting, allowed only on a SERVER with a working uplink.
@@ -106,12 +113,14 @@ Rollback is enabled in the bootloader. A new image is confirmed only after 30 s 
 | Task | Prio | Stack | Notes |
 |------|------|-------|-------|
 | `main` (app_main) | 1 | 6144 | exits after start-up |
-| `status` | 3 | 4096 | 1 Hz: status collect, OLED, LED, WebSocket broadcast |
+| `status` | 3 | 6144 | 1 Hz: status collect, OLED, LED, WebSocket broadcast |
 | `httpd` | 5 | 8192 | ESP-IDF HTTP server; PBKDF2 runs here |
 | `console` | 2 | 3584 | serial console (UART0 RX) |
 | `health` | 2 | 3072 | only on a pending OTA image: self-check after 30 s, then exits |
 | ESP-IDF Wi-Fi / lwIP / esp_timer | system | — | |
 | `radio` | 10 (core 1) | 4096 | owns SPI + DIO0 IRQ; continuous RX, TX queue (8), listen before talk, duty-cycle window, antenna gate |
+| `survey` | 4 | 3584 | survey PING timing, state for display/web |
+| `survey_log` | 2 | 4096 | journal: SD card CSV or flash ring |
 | `link` | 5 (core 1) | 4096 | stage 2: BEACON, keepalive PING, link test, neighbour table; later ARQ, fragmentation, polling, relay |
 | `mqtt` / `mosquitto` *(planned)* | 4 | 6144 / 5120 | data channel |
 
