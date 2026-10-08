@@ -21,7 +21,13 @@
 #include "freertos/semphr.h"
 #include "net/net_plan.h"
 #include "net/wifi_mgr.h"
+#include "app/survey.h"
+#include "app/survey_log.h"
+#include "hw/sdcard.h"
 #include "link/link.h"
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include "radio/radio_ctl.h"
 
 static const char *TAG = "web";
@@ -456,6 +462,9 @@ static esp_err_t h_config_get(httpd_req_t *req)
     cJSON_AddBoolToObject(l, "antenna_ok", c.antenna_ok);
     cJSON_AddNumberToObject(l, "ping_s", c.ping_interval_s);
     cJSON_AddNumberToObject(l, "beacon_s", c.beacon_interval_s);
+    cJSON *sv = cJSON_AddObjectToObject(o, "survey");
+    cJSON_AddBoolToObject(sv, "on", c.survey_on);
+    cJSON_AddNumberToObject(sv, "interval_s", c.survey_interval_s);
 
     cJSON *s = cJSON_AddObjectToObject(o, "security");
     cJSON_AddBoolToObject(s, "web_pass_default", c.web_pass_is_default);
@@ -1068,6 +1077,219 @@ static esp_err_t h_favorite(httpd_req_t *req)
     return res;
 }
 
+// ---------------------------------------------------------------- survey
+
+static esp_err_t h_survey_set(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    app_config_t c;
+    config_get(&c);
+    bool b;
+    double v;
+    const char *err = NULL;
+    if (json_bool(j, "on", &b)) {
+        c.survey_on = b;
+    }
+    if (json_num(j, "interval_s", &v)) {
+        if (v < 1 || v > 255) {
+            err = "interval must be 1..255 s";
+        } else {
+            c.survey_interval_s = (uint8_t)v;
+        }
+    }
+    cJSON_Delete(j);
+    esp_err_t res = err ? send_error(req, "400 Bad Request", err)
+                        : config_update(&c) == ESP_OK ? send_ok(req, false)
+                                                      : send_error(req, "500 Internal Server Error", "saving failed");
+    memset(&c, 0, sizeof(c));
+    return res;
+}
+
+static esp_err_t h_survey_mark(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    const char *note = json_str(j, "note");
+    survey_mark(note ? note : "");
+    cJSON_Delete(j);
+    return send_ok(req, false);
+}
+
+// The browser sends its clock; the device has no RTC battery and no Internet on a CLIENT.
+static esp_err_t h_time(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    double ms = 0;
+    bool ok = json_num(j, "unix_ms", &ms) && ms > 1.7e12 && ms < 4.1e12;
+    cJSON_Delete(j);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", "unix_ms missing or implausible");
+    }
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    double diff = ms / 1000.0 - (double)now.tv_sec;
+    if (now.tv_sec < 1700000000 || diff > 5 || diff < -5) {
+        struct timeval tv = { .tv_sec = (time_t)(ms / 1000), .tv_usec = (suseconds_t)((int64_t)ms % 1000) * 1000 };
+        settimeofday(&tv, NULL);
+        survey_log_time_synced();
+        ESP_LOGI(TAG, "clock set from the browser");
+    }
+    return send_ok(req, false);
+}
+
+static esp_err_t chunk_out(void *ctx, const char *s, size_t n)
+{
+    return httpd_resp_send_chunk((httpd_req_t *)ctx, s, (ssize_t)n);
+}
+
+static esp_err_t h_survey_flash(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    char q[32] = "", fmt[8] = "csv";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "fmt", fmt, sizeof(fmt));
+    }
+    bool json = strcmp(fmt, "json") == 0;
+    set_common_headers(req);
+    httpd_resp_set_type(req, json ? "application/json" : "text/csv; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Disposition", json ? "attachment; filename=\"survey_flash.json\""
+                                                        : "attachment; filename=\"survey_flash.csv\"");
+    esp_err_t err = survey_log_export_flash(json, chunk_out, req);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "flash export failed: %s", esp_err_to_name(err));
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t h_survey_flash_clear(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    const char *c = json_str(j, "confirm");
+    bool ok = c && strcmp(c, "CLEAR") == 0;
+    cJSON_Delete(j);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", "send {\"confirm\":\"CLEAR\"}");
+    }
+    return survey_log_clear_flash() == ESP_OK ? send_ok(req, false)
+                                              : send_error(req, "500 Internal Server Error", "erase failed");
+}
+
+// SD file names: survey_*.csv, no path components.
+static bool sd_name_ok(const char *n)
+{
+    size_t l = n ? strlen(n) : 0;
+    if (l < 5 || l > 40 || strstr(n, "..") || strchr(n, '/') || strchr(n, '\\')) {
+        return false;
+    }
+    return strcmp(n + l - 4, ".csv") == 0;
+}
+
+static esp_err_t h_sd_files(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    if (!sdcard_mounted()) {
+        sdcard_mount();
+    }
+    cJSON *o = cJSON_CreateObject();
+    sdcard_status_t st;
+    sdcard_get_status(&st);
+    cJSON_AddBoolToObject(o, "mounted", st.mounted);
+    cJSON_AddNumberToObject(o, "total_mb", (double)(st.total_bytes >> 20));
+    cJSON_AddNumberToObject(o, "free_mb", (double)(st.free_bytes >> 20));
+    cJSON *arr = cJSON_AddArrayToObject(o, "files");
+    DIR *d = st.mounted ? opendir(SURVEY_SD_DIR) : NULL;
+    if (d) {
+        struct dirent *e;
+        int count = 0;
+        while ((e = readdir(d)) && count < 200) {
+            if (!sd_name_ok(e->d_name)) {
+                continue;
+            }
+            char path[sizeof(SURVEY_SD_DIR) + 1 + sizeof(e->d_name)];
+            snprintf(path, sizeof(path), SURVEY_SD_DIR "/%s", e->d_name);
+            struct stat sb;
+            cJSON *f = cJSON_CreateObject();
+            cJSON_AddStringToObject(f, "name", e->d_name);
+            cJSON_AddNumberToObject(f, "size", stat(path, &sb) == 0 ? (double)sb.st_size : 0);
+            cJSON_AddItemToArray(arr, f);
+            count++;
+        }
+        closedir(d);
+    }
+    return send_json(req, o);
+}
+
+static esp_err_t h_sd_file(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    char q[64] = "", name[48] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
+        httpd_query_key_value(q, "name", name, sizeof(name)) != ESP_OK || !sd_name_ok(name)) {
+        return send_error(req, "400 Bad Request", "bad file name");
+    }
+    char path[80];
+    snprintf(path, sizeof(path), SURVEY_SD_DIR "/%s", name);
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return send_error(req, "404 Not Found", "file not found");
+    }
+    set_common_headers(req);
+    httpd_resp_set_type(req, "text/csv; charset=utf-8");
+    char cd[80];
+    snprintf(cd, sizeof(cd), "attachment; filename=\"%s\"", name);
+    httpd_resp_set_hdr(req, "Content-Disposition", cd);
+    char *buf = malloc(1024);
+    esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
+    size_t n;
+    while (err == ESP_OK && (n = fread(buf, 1, 1024, f)) > 0) {
+        err = httpd_resp_send_chunk(req, buf, (ssize_t)n);
+    }
+    free(buf);
+    fclose(f);
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t h_sd_delete(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *j = read_json(req);
+    if (!j) {
+        return ESP_OK;
+    }
+    char name[48] = "";
+    const char *n = json_str(j, "name");
+    if (n) {
+        strlcpy(name, n, sizeof(name));
+    }
+    cJSON_Delete(j);
+    if (!sd_name_ok(name)) {
+        return send_error(req, "400 Bad Request", "bad file name");
+    }
+    slog_status_t ls;
+    survey_log_get_status(&ls);
+    if (ls.backend == SLOG_SD && strcmp(ls.sd_file, name) == 0) {
+        return send_error(req, "409 Conflict", "this file is being written: stop the survey first");
+    }
+    char path[80];
+    snprintf(path, sizeof(path), SURVEY_SD_DIR "/%s", name);
+    return unlink(path) == 0 ? send_ok(req, false) : send_error(req, "404 Not Found", "file not found");
+}
+
 // ---------------------------------------------------------------- security
 
 static esp_err_t h_password(httpd_req_t *req)
@@ -1313,7 +1535,7 @@ esp_err_t web_start(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;           // PBKDF2 + cJSON
-    cfg.max_uri_handlers = 44;
+    cfg.max_uri_handlers = 56;
     cfg.lru_purge_enable = true;
     cfg.close_fn = on_sock_close;
     cfg.recv_wait_timeout = 10;
@@ -1344,6 +1566,14 @@ esp_err_t web_start(void)
         { .uri = "/api/system/factory-reset", .method = HTTP_POST, .handler = h_factory_reset },
         { .uri = "/api/link/test",            .method = HTTP_POST, .handler = h_link_test },
         { .uri = "/api/neighbours/favorite",  .method = HTTP_POST, .handler = h_favorite },
+        { .uri = "/api/survey",               .method = HTTP_POST, .handler = h_survey_set },
+        { .uri = "/api/survey/mark",          .method = HTTP_POST, .handler = h_survey_mark },
+        { .uri = "/api/survey/flash",         .method = HTTP_GET,  .handler = h_survey_flash },
+        { .uri = "/api/survey/flash/clear",   .method = HTTP_POST, .handler = h_survey_flash_clear },
+        { .uri = "/api/sd/files",             .method = HTTP_GET,  .handler = h_sd_files },
+        { .uri = "/api/sd/file",              .method = HTTP_GET,  .handler = h_sd_file },
+        { .uri = "/api/sd/delete",            .method = HTTP_POST, .handler = h_sd_delete },
+        { .uri = "/api/time",                 .method = HTTP_POST, .handler = h_time },
         { .uri = "/ws",                       .method = HTTP_GET,  .handler = h_ws, .is_websocket = true },
         // Captive portal
         { .uri = "/captive-portal/api",       .method = HTTP_GET,  .handler = h_portal_api },

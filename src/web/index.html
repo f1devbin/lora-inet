@@ -42,6 +42,13 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
 #login{max-width:460px;margin:40px auto}
 #modal{position:fixed;inset:0;background:rgba(0,0,0,.92);overflow:auto;padding:16px;z-index:10}
 #modal .card{max-width:760px;margin:20px auto}
+.big{font-size:56px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+.mid{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+.nolink{font-size:56px;font-weight:900;color:var(--bad)}
+.bars{display:flex;gap:6px;align-items:flex-end;height:48px;margin:8px 0}
+.bars span{display:block;width:26px;border:3px solid var(--fg);border-radius:3px}
+.bars span.on{background:var(--ok);border-color:var(--ok)}
+.files td button{margin:2px}
 </style>
 </head>
 <body>
@@ -203,6 +210,53 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
     <div class="row"><button id="loraApply" data-i18n="review_apply">Review and apply</button></div>
     <div class="msg" id="loraMsg"></div>
     <p class="note" data-i18n="lora_sync_note">Both devices must use identical radio settings. Over-the-air negotiation with automatic fallback comes in stage 3; until then change both boards.</p>
+  </section>
+
+  <section id="p-survey" class="hidden">
+    <div class="card" id="svLive">
+      <h2 data-i18n="sv_live">Coverage survey</h2>
+      <div id="svNoLink" class="nolink hidden" data-i18n="no_link">NO LINK</div>
+      <div id="svVals">
+        <div class="k" style="color:var(--label);font-weight:700" data-i18n="sv_down">↓ server → me</div>
+        <div class="big" id="svDown">—</div>
+        <div class="k" style="color:var(--label);font-weight:700" data-i18n="sv_up">↑ me → server</div>
+        <div class="mid" id="svUp">—</div>
+        <div class="bars" id="svBars"><span></span><span></span><span></span><span></span><span></span></div>
+      </div>
+      <div class="kv" id="svInfo"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="sv_ctrl">Survey mode</h2>
+      <label class="inline"><input id="svOn" type="checkbox"><span data-i18n="sv_on">Survey mode on (kept after reboot)</span></label>
+      <label for="svInt" data-i18n="sv_int">PING interval (CLIENT)</label>
+      <select id="svInt"><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option></select>
+      <p class="note" data-i18n="sv_int_note">Raised automatically on slow profiles (PING+PONG at most 10 % airtime). Use the same profile and power as in real operation.</p>
+      <div class="row"><button id="svSave" data-i18n="save">Save</button></div>
+      <div class="msg" id="svMsg"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="sv_mark_t">Mark this point</h2>
+      <label for="svNote" data-i18n="sv_note">Note (optional)</label>
+      <input id="svNote" maxlength="64" autocomplete="off">
+      <div class="row"><button id="svMark" data-i18n="sv_mark">Mark point</button></div>
+      <div class="msg" id="svMarkMsg"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="sv_journal">Journal</h2>
+      <div class="banner hidden" id="svStoreWarn"></div>
+      <div class="kv" id="svStore"></div>
+      <h2 style="margin-top:14px" data-i18n="sv_flash">Internal buffer (without SD card)</h2>
+      <div class="row">
+        <a href="/api/survey/flash?fmt=csv" download><button class="sec" data-i18n="dl_csv">Download CSV</button></a>
+        <a href="/api/survey/flash?fmt=json" download><button class="sec" data-i18n="dl_json">Download JSON</button></a>
+        <button id="svClear" class="danger" data-i18n="sv_clear">Clear buffer</button>
+      </div>
+      <h2 style="margin-top:14px" data-i18n="sv_sd">SD card files</h2>
+      <div class="row"><button id="sdRefresh" class="sec" data-i18n="sd_refresh">Refresh / mount card</button></div>
+      <div style="overflow-x:auto"><table class="files"><tbody id="sdFiles"></tbody></table></div>
+      <div class="msg" id="sdMsg"></div>
+      <p class="note" data-i18n="sv_time_note">The clock is set from this browser when you open the page (the board has no clock battery). Without it the journal has relative times only; tools/coverage_map.py fixes them from the time records.</p>
+    </div>
   </section>
 
   <section id="p-neighbours" class="hidden">
@@ -386,7 +440,21 @@ const I18N = {
     k_answered:"Answered", k_duration:"Duration", k_air2:"Airtime PING+PONG", k_tx:"TX frames / bytes / airtime", k_rx:"RX frames / bytes", k_rxerr:"CRC errors / no CRC / foreign",
     k_drop:"Dropped: antenna / duty / queue", k_dutyused:"Airtime last hour", k_lbt:"LBT defers / TX timeouts", k_pp:"BEACON / PING / PONG sent", k_plost:"PINGs without answer",
     k_txon:"TX", tx_off:"OFF (antenna not confirmed)", tx_on:"on", k_notsent:"Not sent (duty limit / queue)",
-    note_safe:"Saved immediately (no confirmation needed for these settings)."
+    note_safe:"Saved immediately (no confirmation needed for these settings).",
+    nav_survey:"Survey", sv_live:"Coverage survey", no_link:"NO LINK", sv_down:"↓ server → me", sv_up:"↑ me → server",
+    sv_ctrl:"Survey mode", sv_on:"Survey mode on (kept after reboot)", sv_int:"PING interval (CLIENT)",
+    sv_int_note:"Raised automatically on slow profiles (PING+PONG at most 10 % airtime). Use the same profile and power as in real operation.",
+    sv_mark_t:"Mark this point", sv_note:"Note (optional)", sv_mark:"Mark point", sv_marked:"Point marked.",
+    sv_journal:"Journal", sv_flash:"Internal buffer (without SD card)", dl_csv:"Download CSV", dl_json:"Download JSON",
+    sv_clear:"Clear buffer", sv_clear_q:"Erase the internal survey buffer?", sv_sd:"SD card files", sd_refresh:"Refresh / mount card",
+    sd_none:"No SD card.", sd_nofiles:"No survey files.", del:"Delete", dl:"Download", del_q:"Delete this file?",
+    sv_time_note:"The clock is set from this browser when you open the page (the board has no clock battery). Without it the journal has relative times only; tools/coverage_map.py fixes them from the time records.",
+    k_store:"Journal", st_sd:"SD: writing", st_flash:"No SD card — buffer {n}/{c}", st_off:"not running",
+    st_sd_err:"SD card error or full: writing to the internal buffer. The card is retried every 30 s.",
+    k_sdcard:"SD card", k_written:"Written / dropped", k_session:"Session", k_clock:"Device clock", clock_no:"not set",
+    k_interval:"Interval", k_reply:"Last answer", k_level:"Level", k_pings:"PINGs / answers / lost / skipped",
+    duty_skip:"PING skipped: duty-cycle limit", sv_server:"SERVER: logging PINGs received from clients (see Neighbours)",
+    sv_off:"Survey mode is off.", wait:"waiting for the first answer…"
   },
   ru: {
     logout:"Выйти", login_title:"Вход", password:"Пароль", login:"Войти", show:"Показать", hide:"Скрыть",
@@ -466,12 +534,26 @@ const I18N = {
     k_answered:"Отвечено", k_duration:"Длительность", k_air2:"Эфир PING+PONG", k_tx:"TX кадров / байт / эфир", k_rx:"RX кадров / байт", k_rxerr:"Ошибки CRC / без CRC / чужие",
     k_drop:"Отброшено: антенна / скважность / очередь", k_dutyused:"Эфир за последний час", k_lbt:"Ожидания LBT / таймауты TX", k_pp:"Отправлено BEACON / PING / PONG", k_plost:"PING без ответа",
     k_txon:"TX", tx_off:"ВЫКЛ. (антенна не подтверждена)", tx_on:"вкл.", k_notsent:"Не отправлено (лимит скважности / очередь)",
-    note_safe:"Сохраняется сразу (для этих настроек подтверждение не нужно)."
+    note_safe:"Сохраняется сразу (для этих настроек подтверждение не нужно).",
+    nav_survey:"Обход", sv_live:"Замер покрытия", no_link:"НЕТ СВЯЗИ", sv_down:"↓ сервер → я", sv_up:"↑ я → сервер",
+    sv_ctrl:"Режим обхода", sv_on:"Режим обхода включён (сохраняется после перезагрузки)", sv_int:"Интервал PING (CLIENT)",
+    sv_int_note:"На медленных профилях увеличивается автоматически (PING+PONG не больше 10 % эфира). Используйте те же профиль и мощность, что в реальной работе.",
+    sv_mark_t:"Отметить точку", sv_note:"Заметка (необязательно)", sv_mark:"Отметить точку", sv_marked:"Точка отмечена.",
+    sv_journal:"Журнал", sv_flash:"Внутренний буфер (без SD-карты)", dl_csv:"Скачать CSV", dl_json:"Скачать JSON",
+    sv_clear:"Очистить буфер", sv_clear_q:"Стереть внутренний буфер обхода?", sv_sd:"Файлы на SD-карте", sd_refresh:"Обновить / подключить карту",
+    sd_none:"SD-карты нет.", sd_nofiles:"Файлов обхода нет.", del:"Удалить", dl:"Скачать", del_q:"Удалить этот файл?",
+    sv_time_note:"Часы устанавливаются от этого браузера при открытии страницы (батарейки часов на плате нет). Без этого в журнале только относительное время; tools/coverage_map.py восстановит его по записям синхронизации.",
+    k_store:"Журнал", st_sd:"SD: запись", st_flash:"SD нет — буфер {n}/{c}", st_off:"не ведётся",
+    st_sd_err:"Ошибка SD-карты или она заполнена: запись во внутренний буфер. Карта проверяется каждые 30 с.",
+    k_sdcard:"SD-карта", k_written:"Записано / потеряно", k_session:"Сессия", k_clock:"Часы устройства", clock_no:"не установлены",
+    k_interval:"Интервал", k_reply:"Последний ответ", k_level:"Уровень", k_pings:"PING / ответы / потери / пропуски",
+    duty_skip:"PING пропущен: лимит скважности", sv_server:"SERVER: журнал PING от клиентов (см. «Соседи»)",
+    sv_off:"Режим обхода выключен.", wait:"ждём первый ответ…"
   }
 };
 
 const $ = id => document.getElementById(id);
-const PAGES = ["dashboard","wifi","lora","neighbours","network","security","diagnostics","system"];
+const PAGES = ["dashboard","survey","wifi","lora","neighbours","network","security","diagnostics","system"];
 let lang = "en", cfg = null, last = null, ws = null, wsTimer = null, pendingReq = null, forceWizard = false;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -517,6 +599,7 @@ function showPage() {
   let cur = (location.hash || "#dashboard").slice(1);
   if (!PAGES.includes(cur)) cur = "dashboard";
   PAGES.forEach(p => $("p-" + p).classList.toggle("hidden", wiz || p !== cur));
+  if (cur === "survey" && !wiz && cfg) loadSdFiles();
   buildNav();
 }
 
@@ -583,6 +666,7 @@ function render(s) {
   }
   $("antBanner").classList.toggle("hidden", !l.present || l.tx_enabled || wizardMode());
   renderLink(s);
+  renderSurvey(s);
   kv("netCaptive", [["k_ap_ip", s.mgmt_url], ["k_dns", String(w.dns_queries)]]);
   kv("diagSys", [["k_reset", s.reset_reason], ["k_health", s.health], ["k_uptime", fmtUptime(s.uptime_s)], ["k_heap", s.heap_free + " B"],
                  ["k_heap_min", s.heap_min + " B"], ["k_heap_big", s.heap_largest + " B"], ["k_mac", s.mac]]);
@@ -650,6 +734,72 @@ function renderLink(s) {
   });
 }
 
+let timeSent = false;
+function syncTime(s) {
+  // The board has no clock battery: give it the browser time (once per page load, or if it drifted).
+  if (timeSent && s.time_synced) return;
+  if (s.time_synced && Math.abs(s.unix_s - Date.now() / 1000) < 5) { timeSent = true; return; }
+  timeSent = true;
+  api("/api/time", { unix_ms: Date.now() }).catch(() => { timeSent = false; });
+}
+
+function renderSurvey(s) {
+  syncTime(s);
+  const v = s.survey, g = s.storage;
+  if (!v || !g) return;
+  const client = s.role !== "SERVER";
+  $("svLive").classList.toggle("hidden", !v.on);
+  const nolink = client && (v.no_link || v.tx_off);
+  $("svNoLink").classList.toggle("hidden", !nolink);
+  $("svNoLink").textContent = v.tx_off ? t("tx_off") : t("no_link");
+  $("svVals").classList.toggle("hidden", !client || nolink);
+  if (client && v.have_reply) {
+    $("svDown").textContent = v.rssi_down + " dBm  " + (v.snr_down >= 0 ? "+" : "") + fmtDb(v.snr_down) + " dB";
+    $("svUp").textContent = v.rssi_up !== undefined ? v.rssi_up + " dBm  " + (v.snr_up >= 0 ? "+" : "") + fmtDb(v.snr_up) + " dB" : "—";
+    $("svBars").querySelectorAll("span").forEach((b, i) => { b.style.height = (14 + i * 8) + "px"; b.classList.toggle("on", i < v.level); });
+  } else if (client) {
+    $("svDown").textContent = t("wait"); $("svUp").textContent = "—";
+  }
+  const rows = [];
+  if (!client) rows.push(["k_state", t("sv_server")]);
+  else {
+    rows.push(["k_reply", v.have_reply ? v.reply_age_s + t("ago") : "—", v.no_link ? "bad" : "ok"]);
+    rows.push(["k_loss", v.loss_pct >= 0 ? v.loss_pct + " %" : "—", v.loss_pct > 20 ? "bad" : v.loss_pct > 0 ? "warn" : "ok"]);
+    if (v.have_reply) rows.push(["k_rtt", v.rtt_ms + " ms"], ["k_level", v.level + " / 5"]);
+    rows.push(["k_interval", v.interval_s + " s"], ["k_pings", v.pings + " / " + v.replies + " / " + v.lost + " / " + v.skipped]);
+    if (v.duty_skip) rows.push(["k_state", t("duty_skip"), "bad"]);
+  }
+  rows.push(["k_profile", s.lora.profile + " · " + s.lora.power_dbm + " dBm"]);
+  rows.push(["k_battery", v.battery_pct <= 100 ? v.battery_pct + " %" : "USB"]);
+  kv("svInfo", rows);
+
+  const st = g.backend === "sd" ? t("st_sd") + " " + g.sd_file
+           : g.backend === "flash" ? t("st_flash", { n: g.flash_records, c: g.flash_capacity }) : t("st_off");
+  kv("svStore", [["k_store", st, g.backend === "flash" ? "warn" : "ok"],
+    ["k_sdcard", g.sd_mounted ? g.sd_free_mb + " / " + g.sd_total_mb + " MB" : t("sd_none")],
+    ["k_written", g.written + " / " + g.dropped], ["k_session", String(g.session)],
+    ["k_clock", s.time_synced ? new Date(s.unix_s * 1000).toLocaleString() : t("clock_no"), s.time_synced ? "" : "warn"]]);
+  $("svStoreWarn").classList.toggle("hidden", !g.sd_error);
+  $("svStoreWarn").textContent = t("st_sd_err");
+}
+
+async function loadSdFiles() {
+  try {
+    const r = await api("/api/sd/files");
+    if (!r.mounted) { $("sdFiles").innerHTML = `<tr><td>${esc(t("sd_none"))}</td></tr>`; return; }
+    $("sdFiles").innerHTML = r.files.length ? r.files.sort((a, b) => a.name < b.name ? 1 : -1).map(f =>
+      `<tr><td>${esc(f.name)}<br>${(f.size / 1024).toFixed(1)} KB</td><td>` +
+      `<a href="/api/sd/file?name=${encodeURIComponent(f.name)}" download><button class="small sec">${esc(t("dl"))}</button></a>` +
+      `<button class="small danger" data-del="${esc(f.name)}">${esc(t("del"))}</button></td></tr>`).join("")
+      : `<tr><td>${esc(t("sd_nofiles"))}</td></tr>`;
+    $("sdFiles").querySelectorAll("button[data-del]").forEach(b => b.onclick = async () => {
+      if (!confirm(t("del_q") + "\n" + b.dataset.del)) return;
+      try { await api("/api/sd/delete", { name: b.dataset.del }); loadSdFiles(); } catch (e) { msg("sdMsg", e.message, "bad"); }
+    });
+    msg("sdMsg", "");
+  } catch (e) { msg("sdMsg", e.message, "bad"); }
+}
+
 function opts(sel, list, val) { $(sel).innerHTML = list.map(([v, txt]) => `<option value="${v}">${esc(txt)}</option>`).join(""); if (val !== undefined) $(sel).value = String(val); }
 
 function roleForms() {
@@ -683,6 +833,8 @@ function fillForms() {
   $("beaconS").value = String(l.beacon_s); if ($("beaconS").value !== String(l.beacon_s)) { $("beaconS").insertAdjacentHTML("beforeend", `<option value="${l.beacon_s}">${l.beacon_s} s</option>`); $("beaconS").value = String(l.beacon_s); }
   $("pingS").value = String(l.ping_s); if ($("pingS").value !== String(l.ping_s)) { $("pingS").insertAdjacentHTML("beforeend", `<option value="${l.ping_s}">${l.ping_s} s</option>`); $("pingS").value = String(l.ping_s); }
   $("nkFp").textContent = cfg.security.net_key_set ? cfg.security.net_key_fp : "—";
+  if (cfg.survey) { $("svOn").checked = cfg.survey.on; $("svInt").value = String(cfg.survey.interval_s);
+    if ($("svInt").value !== String(cfg.survey.interval_s)) { $("svInt").insertAdjacentHTML("beforeend", `<option value="${cfg.survey.interval_s}">${cfg.survey.interval_s} s</option>`); $("svInt").value = String(cfg.survey.interval_s); } }
   roleForms();
   loraFormState();
   showPage();
@@ -881,6 +1033,19 @@ function bind() {
   };
   $("ltPing").onclick = () => linkTest(1, 32);
   $("ltRun").onclick = () => linkTest(+$("ltCount").value, +$("ltSize").value);
+  $("svSave").onclick = async () => {
+    try { await api("/api/survey", { on: $("svOn").checked, interval_s: +$("svInt").value }); msg("svMsg", t("saved"), "ok"); await loadConfig(); }
+    catch (e) { msg("svMsg", e.message, "bad"); }
+  };
+  $("svMark").onclick = async () => {
+    try { await api("/api/survey/mark", { note: $("svNote").value.trim() }); $("svNote").value = ""; msg("svMarkMsg", t("sv_marked"), "ok"); }
+    catch (e) { msg("svMarkMsg", e.message, "bad"); }
+  };
+  $("svClear").onclick = async () => {
+    if (!confirm(t("sv_clear_q"))) return;
+    try { await api("/api/survey/flash/clear", { confirm: "CLEAR" }); msg("sdMsg", t("saved"), "ok"); } catch (e) { msg("sdMsg", e.message, "bad"); }
+  };
+  $("sdRefresh").onclick = loadSdFiles;
   $("mApply").onclick = doApply;
   $("mCancel").onclick = closeModal;
 
