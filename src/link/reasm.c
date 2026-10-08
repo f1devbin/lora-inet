@@ -88,8 +88,13 @@ bool reasm_add(reasm_t *r, uint16_t seq, uint8_t frag, uint8_t type, const uint8
                 break;
             }
         }
-        if (!s) {                // both busy: evict the oldest (it is probably stuck)
-            s = r->slot[0].started_us <= r->slot[1].started_us ? &r->slot[0] : &r->slot[1];
+        if (!s) {                // all busy: evict the least recently active (probably stuck)
+            s = &r->slot[0];
+            for (int i = 1; i < REASM_SLOTS; i++) {
+                if (r->slot[i].last_us < s->last_us) {
+                    s = &r->slot[i];
+                }
+            }
             slot_free(s);
             r->dropped++;
         }
@@ -103,13 +108,13 @@ bool reasm_add(reasm_t *r, uint16_t seq, uint8_t frag, uint8_t type, const uint8
         s->type = type;
         s->count = count;
         s->got = 0;
-        s->started_us = now_us;
         s->buf = buf;
     }
     uint16_t bit = (uint16_t)(1u << idx);
     if (s->got & bit) {
         return false;            // duplicate fragment
     }
+    s->last_us = now_us;
     memcpy(s->buf + (size_t)idx * ARQ_FRAME_MAX, data, len);
     s->got |= bit;
     if (idx == count - 1) {
@@ -132,7 +137,7 @@ int reasm_expire(reasm_t *r, int64_t now_us, int64_t timeout_us)
 {
     int n = 0;
     for (int i = 0; i < REASM_SLOTS; i++) {
-        if (r->slot[i].used && now_us - r->slot[i].started_us > timeout_us) {
+        if (r->slot[i].used && now_us - r->slot[i].last_us > timeout_us) {
             slot_free(&r->slot[i]);
             r->timeouts++;
             n++;

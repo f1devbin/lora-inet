@@ -23,7 +23,7 @@ typedef struct {
     uint8_t  count;
     uint16_t got;            // bitmap of received fragments
     uint16_t last_len;
-    int64_t  started_us;
+    int64_t  last_us;        // last fragment received
     uint8_t *buf;            // count * ARQ_FRAME_MAX bytes (allocated on the first fragment)
 } reasm_slot_t;
 
@@ -53,5 +53,5 @@ void reasm_clear(reasm_t *r);
 bool reasm_add(reasm_t *r, uint16_t seq, uint8_t frag, uint8_t type, const uint8_t *data, size_t len,
                int64_t now_us, uint8_t **out, size_t *out_len, size_t *out_alloc);
 void reasm_release(uint8_t *buf, size_t alloc);
-// Drops packets older than timeout_us. Returns how many were dropped.
+// Drops packets with no new fragment for timeout_us. Returns how many were dropped.
 int  reasm_expire(reasm_t *r, int64_t now_us, int64_t timeout_us);
