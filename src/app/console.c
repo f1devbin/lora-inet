@@ -1,6 +1,7 @@
 #include "console.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app/config.h"
@@ -8,6 +9,8 @@
 #include "app/safe_apply.h"
 #include "app/version.h"
 #include "driver/uart.h"
+#include "link/link.h"
+#include "radio/radio_ctl.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -169,6 +172,170 @@ static void cmd_config_show(void)
     memset(&c, 0, sizeof(c));
 }
 
+static void cmd_antenna(const char *arg)
+{
+    app_config_t c;
+    config_get(&c);
+    if (strcmp(arg, "show") == 0) {
+        printf("\nOK antenna %s\n", c.antenna_ok ? "confirmed, TX enabled" : "NOT confirmed, TX disabled");
+    } else if (strcmp(arg, "yes") == 0 || strcmp(arg, "no") == 0) {
+        c.antenna_ok = arg[0] == 'y';
+        if (config_update(&c) != ESP_OK) {
+            printf("\nERROR saving failed\n");
+        } else {
+            radio_ctl_apply(&c);
+            printf("\nOK antenna %s\n", c.antenna_ok ? "confirmed, TX enabled" : "not confirmed, TX disabled");
+        }
+    } else {
+        printf("\nERROR use 'antenna show', 'antenna yes' or 'antenna no'\n");
+    }
+    memset(&c, 0, sizeof(c));
+}
+
+static void cmd_radio_show(void)
+{
+    radio_status_t r;
+    radio_ctl_get_status(&r);
+    const radio_stats_t *s = &r.stats;
+    printf("\nOK radio %s %.3f MHz SF%u BW%lu CR4/%u %d dBm%s, TX %s, raw %lu bit/s\n",
+           lora_profile_name(r.profile), r.params.freq_hz / 1e6, r.params.sf,
+           (unsigned long)lora_bw_hz(r.params.bw), r.params.cr, r.params.power_dbm,
+           r.params.high_power ? " HIGH" : "", r.tx_enabled ? "enabled" : "DISABLED (antenna)",
+           (unsigned long)lora_raw_bitrate_bps(&r.params));
+    printf("   tx %lu frames %lu B airtime %lu ms; rx %lu frames %lu B, crc err %lu, no-crc %lu\n",
+           (unsigned long)s->tx_frames, (unsigned long)s->tx_bytes, (unsigned long)(s->tx_airtime_us / 1000),
+           (unsigned long)s->rx_frames, (unsigned long)s->rx_bytes, (unsigned long)s->rx_crc_err,
+           (unsigned long)s->rx_no_crc);
+    printf("   dropped: antenna %lu, duty %lu, queue %lu; tx timeout %lu, lbt defer %lu; duty used %lu ms/h\n",
+           (unsigned long)s->tx_drop_antenna, (unsigned long)s->tx_drop_duty, (unsigned long)s->tx_drop_queue,
+           (unsigned long)s->tx_timeout, (unsigned long)s->lbt_defer, (unsigned long)s->duty_used_ms);
+}
+
+// Physical access (USB): applied immediately, no rollback. High power is always switched off here.
+static void cmd_radio_power(const char *arg)
+{
+    int dbm = atoi(arg);
+    if (dbm < LORA_POWER_MIN_DBM || dbm > LORA_POWER_MAX_DBM) {
+        printf("\nERROR power must be %d..%d dBm (+20 dBm only via the web UI)\n", LORA_POWER_MIN_DBM, LORA_POWER_MAX_DBM);
+        return;
+    }
+    app_config_t c;
+    config_get(&c);
+    c.lora.power_dbm = (int8_t)dbm;
+    c.lora.high_power = false;
+    esp_err_t err = config_update(&c);
+    if (err == ESP_OK) {
+        err = radio_ctl_apply(&c);
+    }
+    memset(&c, 0, sizeof(c));
+    if (err == ESP_OK) {
+        printf("\nOK power %d dBm, high power off\n", dbm);
+    } else {
+        printf("\nERROR %s\n", esp_err_to_name(err));
+    }
+}
+
+// Preset profile, USB only (bench tests). Both boards must be switched: no negotiation before stage 3.
+static void cmd_radio_profile(const char *arg)
+{
+    char up[12];
+    size_t n = strlen(arg);
+    if (n == 0 || n >= sizeof(up)) {
+        printf("\nERROR use 'radio profile fast|balanced|range'\n");
+        return;
+    }
+    for (size_t i = 0; i <= n; i++) {
+        up[i] = (char)((arg[i] >= 'a' && arg[i] <= 'z') ? arg[i] - 32 : arg[i]);
+    }
+    int prof = lora_profile_from_name(up);
+    if (prof < 0 || prof == LORA_PROFILE_CUSTOM) {
+        printf("\nERROR use 'radio profile fast|balanced|range' (CUSTOM only via the web UI)\n");
+        return;
+    }
+    app_config_t c;
+    config_get(&c);
+    c.lora_profile = (uint8_t)prof;
+    lora_profile_apply((lora_profile_t)prof, &c.lora);
+    esp_err_t err = config_update(&c);
+    if (err == ESP_OK) {
+        err = radio_ctl_apply(&c);
+    }
+    memset(&c, 0, sizeof(c));
+    if (err == ESP_OK) {
+        printf("\nOK profile %s (switch the peer too)\n", up);
+    } else {
+        printf("\nERROR %s\n", esp_err_to_name(err));
+    }
+}
+
+static void print_neigh(const link_neigh_t *n)
+{
+    printf("   %02X%02X%02X%02X%02X%02X %-16s %-6s %s age %lus rssi %d snr %.1f rx %lu lost %lu",
+           n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4], n->mac[5], n->name,
+           n->role == ROLE_SERVER ? "SERVER" : n->role == ROLE_RELAY ? "RELAY" : "CLIENT",
+           n->online ? "online " : "offline", (unsigned long)n->age_s, n->rssi, n->snr,
+           (unsigned long)n->rx_frames, (unsigned long)n->rx_lost);
+    if (n->pings) {
+        printf(" ping %lu/%lu loss %d%% rtt %ld/%.0f/%ld ms", (unsigned long)n->pongs, (unsigned long)n->pings,
+               n->loss_pct, (long)n->rtt_min_ms, n->rtt_avg_ms, (long)n->rtt_max_ms);
+    }
+    if (n->remote_valid) {
+        printf(" hears us %d dBm %.1f dB", n->remote_rssi, n->remote_snr);
+    }
+    printf("\n");
+}
+
+static void cmd_neigh(void)
+{
+    link_neigh_t nb[LINK_NEIGH_MAX];
+    int n = link_neighbours(nb, LINK_NEIGH_MAX);
+    printf("\nOK %d neighbour(s), link %s\n", n, link_state());
+    for (int i = 0; i < n; i++) {
+        print_neigh(&nb[i]);
+    }
+}
+
+// Blocks the console task until the test ends (other tasks keep running).
+static void cmd_lora_test(const char *args)
+{
+    int count = 1, size = LINK_PING_MIN_FRAME;
+    if (args && *args) {
+        sscanf(args, "%d %d", &count, &size);
+    }
+    const char *why = NULL;
+    if (link_test_start((uint16_t)count, (uint16_t)size, &why) != ESP_OK) {
+        printf("\nERROR %s\n", why ? why : "cannot start");
+        return;
+    }
+    link_test_t t;
+    for (int i = 0; i < 6000; i++) {   // up to 10 min
+        vTaskDelay(pdMS_TO_TICKS(100));
+        link_test_get(&t);
+        if (!t.running) {
+            break;
+        }
+    }
+    if (t.running) {
+        printf("\nERROR test still running, see 'neigh'\n");
+        return;
+    }
+    if (t.error[0] && !t.tx_dropped) {
+        printf("\nERROR link test: %s\n", t.error);
+        return;
+    }
+    printf("\nOK link test %u x %u B: answered %u/%u (loss %u%%), duration %lu ms, airtime PING+PONG %lu ms\n",
+           t.count, t.frame_len, t.received, t.sent, t.sent ? (unsigned)((t.sent - t.received) * 100 / t.sent) : 0,
+           (unsigned long)t.duration_ms, (unsigned long)t.airtime_ms);
+    if (t.tx_dropped) {
+        printf("   WARNING %u PING(s) were not transmitted (duty-cycle limit / queue): not radio loss\n", t.tx_dropped);
+    }
+    if (t.received) {
+        printf("   RTT min/avg/max %ld/%.0f/%ld ms; we hear peer %.0f dBm %.1f dB; peer hears us %.0f dBm %.1f dB\n",
+               (long)t.rtt_min_ms, t.rtt_avg_ms, (long)t.rtt_max_ms, t.rssi_avg, t.snr_avg,
+               t.remote_rssi_avg, t.remote_snr_avg);
+    }
+}
+
 static void handle(char *line)
 {
     if (line[0] == '\0') {
@@ -177,7 +344,8 @@ static void handle(char *line)
     if (strcmp(line, "help") == 0) {
         printf("\nOK commands: id | role show | role set <server|client> | ap show | appass show | "
                "appass set <new> | pass show | pass set <new> | config show | config confirm | "
-               "config rollback | factory-reset confirm | reboot\n");
+               "config rollback | factory-reset confirm | reboot | antenna show|yes|no | radio show | "
+               "radio power <2..17> | radio profile <fast|balanced|range> | neigh | lora ping | lora test [count] [size]\n");
     } else if (strcmp(line, "id") == 0) {
         app_config_t c;
         config_get(&c);
@@ -221,6 +389,20 @@ static void handle(char *line)
         reboot_soon();
     } else if (strcmp(line, "factory-reset") == 0) {
         printf("\nERROR type 'factory-reset confirm' to erase all settings\n");
+    } else if (strncmp(line, "antenna ", 8) == 0) {
+        cmd_antenna(line + 8);
+    } else if (strcmp(line, "radio show") == 0) {
+        cmd_radio_show();
+    } else if (strncmp(line, "radio power ", 12) == 0) {
+        cmd_radio_power(line + 12);
+    } else if (strncmp(line, "radio profile ", 14) == 0) {
+        cmd_radio_profile(line + 14);
+    } else if (strcmp(line, "neigh") == 0) {
+        cmd_neigh();
+    } else if (strcmp(line, "lora ping") == 0) {
+        cmd_lora_test("1 32");
+    } else if (strcmp(line, "lora test") == 0 || strncmp(line, "lora test ", 10) == 0) {
+        cmd_lora_test(line[9] ? line + 10 : "");
     } else if (strcmp(line, "reboot") == 0) {
         printf("\nOK rebooting\n");
         reboot_soon();
@@ -273,7 +455,7 @@ esp_err_t console_start(void)
         ESP_LOGE(TAG, "uart driver install failed: %s", esp_err_to_name(err));
         return err;
     }
-    if (xTaskCreate(console_task, "console", 4096, NULL, 2, NULL) != pdPASS) {
+    if (xTaskCreate(console_task, "console", 6144, NULL, 2, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

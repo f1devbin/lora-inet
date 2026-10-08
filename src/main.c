@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "hw/board_io.h"
 #include "hw/oled.h"
+#include "link/link.h"
 #include "net/net_plan.h"
 #include "net/wifi_mgr.h"
 #include "radio/radio_ctl.h"
@@ -62,7 +63,9 @@ static void log_startup(const app_config_t *cfg)
     } else {
         ESP_LOGE(TAG, "Radio     : NOT FOUND (RegVersion 0x%02X)", r->chip.version);
     }
-    ESP_LOGI(TAG, "Peer      : none (link layer: stage 2)");
+    ESP_LOGI(TAG, "LoRa TX   : %s; BEACON every %u s, keepalive PING every %u s (SERVER)",
+             cfg->antenna_ok ? "enabled" : "DISABLED until the antenna is confirmed (web LoRa page / 'antenna yes')",
+             cfg->beacon_interval_s, cfg->ping_interval_s);
     ESP_LOGI(TAG, "Tunnel    : not implemented (stage 8)");
     ESP_LOGI(TAG, "Web pass  : %s", cfg->web_pass_is_default ? "generated (shown on OLED; serial: 'pass show')" : "set by user");
     if (st.recovery) {
@@ -120,7 +123,16 @@ static void oled_render(const dev_status_t *st, const app_config_t *cfg)
                  r->params.freq_hz / 1e6, r->params.power_dbm);
         oled_text(3, 0, line, 1);
     }
-    oled_text(4, 0, "Peer: --", 1);
+    link_neigh_t peer;
+    if (!st->antenna_ok) {
+        oled_text(4, 0, "TX OFF: antenna?", 1);
+        oled_invert_row(4);
+    } else if (link_peer(&peer)) {
+        snprintf(line, sizeof(line), "%.6s %d %.1f", peer.name, peer.rssi, peer.snr);
+        oled_text(4, 0, line, 1);
+    } else {
+        oled_text(4, 0, "Peer: --", 1);
+    }
 
     if (st->role == ROLE_SERVER) {
         static const char *const names[] = { "off", "conn..", "ok", "fail" };
@@ -223,6 +235,7 @@ void app_main(void)
 
     // Radio failure must not block the management AP (failsafe).
     health_set(HEALTH_RADIO, radio_ctl_init(&cfg) == ESP_OK);
+    link_start();
 
     bool rec = recovery_active();
     ESP_ERROR_CHECK(wifi_mgr_start(&cfg, rec ? recovery_password() : NULL, rec));

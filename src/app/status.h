@@ -23,6 +23,9 @@ typedef struct {
     bool           recovery;
     uint32_t       recovery_remaining_s;
     uint32_t       dns_queries;
+    bool           antenna_ok;
+    uint8_t        fav_count;
+    uint8_t        favorites[CFG_FAV_MAX][6];
     wifi_status_t  wifi;
     radio_status_t radio;
 } dev_status_t;

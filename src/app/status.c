@@ -7,6 +7,7 @@
 #include "app/health.h"
 #include "app/recovery.h"
 #include "app/safe_apply.h"
+#include "link/link.h"
 #include "net/dns_server.h"
 #include "net/net_plan.h"
 #include "app/version.h"
@@ -71,6 +72,9 @@ void status_collect(dev_status_t *out)
     out->recovery = recovery_active();
     out->recovery_remaining_s = recovery_remaining_s();
     out->dns_queries = dns_server_queries();
+    out->antenna_ok = cfg.antenna_ok;
+    out->fav_count = cfg.fav_count > CFG_FAV_MAX ? CFG_FAV_MAX : cfg.fav_count;
+    memcpy(out->favorites, cfg.favorites, sizeof(out->favorites));
     wifi_mgr_get_status(&out->wifi);
     radio_ctl_get_status(&out->radio);
     memset(&cfg, 0, sizeof(cfg));
@@ -82,6 +86,48 @@ static void add_ip(cJSON *obj, const char *key, uint32_t addr)
     esp_ip4_addr_t ip = { .addr = addr };
     snprintf(buf, sizeof(buf), IPSTR, IP2STR(&ip));
     cJSON_AddStringToObject(obj, key, addr ? buf : "");
+}
+
+static const char *role_str(uint8_t r)
+{
+    return r == ROLE_SERVER ? "SERVER" : r == ROLE_RELAY ? "RELAY" : "CLIENT";
+}
+
+static cJSON *neigh_json(const link_neigh_t *n, const dev_status_t *st)
+{
+    cJSON *o = cJSON_CreateObject();
+    char id[13];
+    snprintf(id, sizeof(id), "%02X%02X%02X%02X%02X%02X", n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4], n->mac[5]);
+    bool fav = false;
+    for (int i = 0; i < st->fav_count; i++) {
+        fav |= memcmp(st->favorites[i], n->mac, 6) == 0;
+    }
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddStringToObject(o, "name", n->name);
+    cJSON_AddStringToObject(o, "role", role_str(n->role));
+    cJSON_AddBoolToObject(o, "online", n->online);
+    cJSON_AddBoolToObject(o, "fav", fav);
+    cJSON_AddNumberToObject(o, "age_s", n->age_s);
+    cJSON_AddNumberToObject(o, "rssi", n->rssi);
+    cJSON_AddNumberToObject(o, "snr", n->snr);
+    cJSON_AddNumberToObject(o, "rssi_avg", (int)(n->rssi_avg - 0.5f));
+    cJSON_AddNumberToObject(o, "snr_avg", (int)(n->snr_avg * 10) / 10.0);
+    cJSON_AddNumberToObject(o, "rx_frames", n->rx_frames);
+    cJSON_AddNumberToObject(o, "rx_lost", n->rx_lost);
+    cJSON_AddNumberToObject(o, "pings", n->pings);
+    cJSON_AddNumberToObject(o, "pongs", n->pongs);
+    cJSON_AddNumberToObject(o, "loss_pct", n->loss_pct);
+    cJSON_AddNumberToObject(o, "rtt_ms", n->rtt_ms);
+    cJSON_AddNumberToObject(o, "rtt_min_ms", n->rtt_min_ms);
+    cJSON_AddNumberToObject(o, "rtt_max_ms", n->rtt_max_ms);
+    cJSON_AddNumberToObject(o, "rtt_avg_ms", (int)(n->rtt_avg_ms + 0.5f));
+    if (n->remote_valid) {
+        cJSON_AddNumberToObject(o, "remote_rssi", n->remote_rssi);
+        cJSON_AddNumberToObject(o, "remote_snr", n->remote_snr);
+    }
+    cJSON_AddNumberToObject(o, "peer_rtt_ms", n->peer_rtt_ms);
+    cJSON_AddNumberToObject(o, "peer_loss_pct", n->peer_loss_pct);
+    return o;
 }
 
 cJSON *status_to_json(const dev_status_t *st)
@@ -157,8 +203,74 @@ cJSON *status_to_json(const dev_status_t *st)
         cJSON_AddNumberToObject(l, "airtime_255_ms", lora_airtime_us(&r->params, 255) / 1000.0);
     }
 
-    // Link/tunnel state is filled from stage 2 on.
+    cJSON_AddBoolToObject(l, "tx_enabled", r->tx_enabled);
+    const radio_stats_t *rs = &r->stats;
+    cJSON *x = cJSON_AddObjectToObject(l, "stats");
+    cJSON_AddNumberToObject(x, "tx_frames", rs->tx_frames);
+    cJSON_AddNumberToObject(x, "tx_bytes", rs->tx_bytes);
+    cJSON_AddNumberToObject(x, "tx_airtime_ms", (double)(rs->tx_airtime_us / 1000));
+    cJSON_AddNumberToObject(x, "rx_frames", rs->rx_frames);
+    cJSON_AddNumberToObject(x, "rx_bytes", rs->rx_bytes);
+    cJSON_AddNumberToObject(x, "rx_crc_err", rs->rx_crc_err);
+    cJSON_AddNumberToObject(x, "rx_no_crc", rs->rx_no_crc);
+    cJSON_AddNumberToObject(x, "tx_drop_antenna", rs->tx_drop_antenna);
+    cJSON_AddNumberToObject(x, "tx_drop_duty", rs->tx_drop_duty);
+    cJSON_AddNumberToObject(x, "tx_drop_queue", rs->tx_drop_queue);
+    cJSON_AddNumberToObject(x, "tx_timeout", rs->tx_timeout);
+    cJSON_AddNumberToObject(x, "lbt_defer", rs->lbt_defer);
+    cJSON_AddNumberToObject(x, "duty_used_ms", rs->duty_used_ms);
+    if (rs->duty_budget_ms != UINT32_MAX) {
+        cJSON_AddNumberToObject(x, "duty_budget_ms", rs->duty_budget_ms);
+    }
+
     cJSON *k = cJSON_AddObjectToObject(root, "link");
-    cJSON_AddStringToObject(k, "state", "not implemented (stage 2)");
+    cJSON_AddStringToObject(k, "state", link_state());
+    link_neigh_t peer;
+    if (link_peer(&peer)) {
+        cJSON_AddItemToObject(k, "peer", neigh_json(&peer, st));
+    }
+    link_test_t tst;
+    link_test_get(&tst);
+    if (tst.running || tst.done) {
+        cJSON *t = cJSON_AddObjectToObject(k, "test");
+        cJSON_AddBoolToObject(t, "running", tst.running);
+        cJSON_AddStringToObject(t, "error", tst.error);
+        cJSON_AddNumberToObject(t, "count", tst.count);
+        cJSON_AddNumberToObject(t, "size", tst.frame_len);
+        cJSON_AddNumberToObject(t, "sent", tst.sent);
+        cJSON_AddNumberToObject(t, "received", tst.received);
+        if (tst.received) {
+            cJSON_AddNumberToObject(t, "rtt_min_ms", tst.rtt_min_ms);
+            cJSON_AddNumberToObject(t, "rtt_avg_ms", (int)(tst.rtt_avg_ms + 0.5f));
+            cJSON_AddNumberToObject(t, "rtt_max_ms", tst.rtt_max_ms);
+            cJSON_AddNumberToObject(t, "rssi", (int)tst.rssi_avg);
+            cJSON_AddNumberToObject(t, "snr", (int)(tst.snr_avg * 10) / 10.0);
+            cJSON_AddNumberToObject(t, "remote_rssi", (int)tst.remote_rssi_avg);
+            cJSON_AddNumberToObject(t, "remote_snr", (int)(tst.remote_snr_avg * 10) / 10.0);
+        }
+        cJSON_AddNumberToObject(t, "duration_ms", tst.duration_ms);
+        cJSON_AddNumberToObject(t, "airtime_ms", tst.airtime_ms);
+        cJSON_AddNumberToObject(t, "tx_dropped", tst.tx_dropped);
+    }
+    link_counters_t lc;
+    link_get_counters(&lc);
+    cJSON *c = cJSON_AddObjectToObject(k, "counters");
+    cJSON_AddNumberToObject(c, "rx_foreign", lc.rx_foreign);
+    cJSON_AddNumberToObject(c, "rx_version", lc.rx_version);
+    cJSON_AddNumberToObject(c, "rx_short", lc.rx_short);
+    cJSON_AddNumberToObject(c, "rx_own", lc.rx_own);
+    cJSON_AddNumberToObject(c, "rx_unhandled", lc.rx_unhandled);
+    cJSON_AddNumberToObject(c, "beacons_tx", lc.beacons_tx);
+    cJSON_AddNumberToObject(c, "pings_tx", lc.pings_tx);
+    cJSON_AddNumberToObject(c, "pongs_tx", lc.pongs_tx);
+    cJSON_AddNumberToObject(c, "pongs_rx", lc.pongs_rx);
+    cJSON_AddNumberToObject(c, "pings_lost", lc.pings_lost);
+
+    link_neigh_t nb[LINK_NEIGH_MAX];
+    int n = link_neighbours(nb, LINK_NEIGH_MAX);
+    cJSON *arr = cJSON_AddArrayToObject(root, "neighbours");
+    for (int i = 0; i < n; i++) {
+        cJSON_AddItemToArray(arr, neigh_json(&nb[i], st));
+    }
     return root;
 }
