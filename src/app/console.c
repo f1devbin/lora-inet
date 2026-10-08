@@ -289,7 +289,10 @@ static void cmd_neigh(void)
 {
     link_neigh_t nb[LINK_NEIGH_MAX];
     int n = link_neighbours(nb, LINK_NEIGH_MAX);
-    printf("\nOK %d neighbour(s), link %s\n", n, link_state());
+    link_counters_t lc;
+    link_get_counters(&lc);
+    printf("\nOK %d neighbour(s), link %s; BEACON every %lu s, keepalive every %lu s (after airtime caps)\n",
+           n, link_state(), (unsigned long)lc.beacon_eff_s, (unsigned long)lc.ping_eff_s);
     for (int i = 0; i < n; i++) {
         print_neigh(&nb[i]);
     }

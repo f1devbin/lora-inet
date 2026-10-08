@@ -265,6 +265,8 @@ cJSON *status_to_json(const dev_status_t *st)
     cJSON_AddNumberToObject(c, "pongs_tx", lc.pongs_tx);
     cJSON_AddNumberToObject(c, "pongs_rx", lc.pongs_rx);
     cJSON_AddNumberToObject(c, "pings_lost", lc.pings_lost);
+    cJSON_AddNumberToObject(k, "beacon_eff_s", lc.beacon_eff_s);
+    cJSON_AddNumberToObject(k, "ping_eff_s", lc.ping_eff_s);
 
     link_neigh_t nb[LINK_NEIGH_MAX];
     int n = link_neighbours(nb, LINK_NEIGH_MAX);

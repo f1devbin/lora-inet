@@ -76,6 +76,8 @@ typedef struct {
     uint32_t pongs_tx;
     uint32_t pongs_rx;
     uint32_t pings_lost;        // no PONG within the timeout
+    uint32_t beacon_eff_s;      // BEACON interval after the 1 % airtime cap (0 = off)
+    uint32_t ping_eff_s;        // keepalive interval after the 2 % airtime cap (0 = off)
 } link_counters_t;
 
 void      link_start(void);

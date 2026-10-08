@@ -35,6 +35,11 @@ static const char *TAG = "link";
 // BEACON payload: mac[6] role(1) flags(1) name(0..16)
 #define BEACON_FIXED_LEN    8
 
+// Airtime caps for periodic traffic, so slow profiles are not filled with housekeeping:
+// BEACON <= 1 % of airtime, keepalive PING+PONG <= 2 % per peer.
+#define BEACON_AIR_PCT      1
+#define KEEPALIVE_AIR_PCT   2
+
 #define U16_NONE            0xFFFF
 #define I16_NONE            0x7FFF
 #define I8_NONE             0x7F
@@ -102,6 +107,8 @@ static uint16_t          s_seq;
 static uint32_t          s_ctr;
 static const uint8_t     s_zero_mac[6];
 static int64_t           s_quiet_until_us;   // no own BEACON / keepalive before this time
+static uint32_t          s_beacon_eff_s;     // effective intervals after the airtime caps
+static uint32_t          s_ping_eff_s;
 static uint32_t          s_test_drops_start;
 
 // ---------------------------------------------------------------- helpers
@@ -114,11 +121,11 @@ static int64_t now_us(void)
 static uint32_t online_window_s(void)
 {
     uint32_t w = ONLINE_MIN_S;
-    if (s_cfg.ping_s && 3u * s_cfg.ping_s > w) {
-        w = 3u * s_cfg.ping_s;
+    if (s_ping_eff_s && 3u * s_ping_eff_s > w) {
+        w = 3u * s_ping_eff_s;
     }
-    if (s_cfg.beacon_s && 3u * s_cfg.beacon_s > w) {
-        w = 3u * s_cfg.beacon_s;
+    if (s_beacon_eff_s && 3u * s_beacon_eff_s > w) {
+        w = 3u * s_beacon_eff_s;
     }
     return w;
 }
@@ -126,6 +133,31 @@ static uint32_t online_window_s(void)
 static bool is_online(const neigh_t *n, int64_t now)
 {
     return n->used && (now - n->last_seen_us) < (int64_t)online_window_s() * 1000000;
+}
+
+// Effective interval: configured value, raised so that the frames use at most pct % airtime.
+static uint32_t capped_interval_s(uint32_t cfg_s, uint32_t airtime_us, uint32_t pct)
+{
+    if (cfg_s == 0) {
+        return 0;
+    }
+    uint32_t min_s = (uint32_t)(((uint64_t)airtime_us * 100u / pct + 999999u) / 1000000u);
+    return cfg_s > min_s ? cfg_s : min_s;
+}
+
+static void update_intervals(void)
+{
+    size_t beacon_len = FRAME_HDR_LEN + BEACON_FIXED_LEN + strnlen(s_cfg.name, CFG_NAME_MAX);
+    uint32_t b = capped_interval_s(s_cfg.beacon_s, radio_ctl_airtime_us((uint8_t)beacon_len), BEACON_AIR_PCT);
+    uint32_t k = capped_interval_s(s_cfg.ping_s, 2 * radio_ctl_airtime_us(LINK_PING_MIN_FRAME), KEEPALIVE_AIR_PCT);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (b != s_beacon_eff_s || k != s_ping_eff_s) {
+        ESP_LOGI(TAG, "intervals: BEACON %lu s (set %u), keepalive %lu s (set %u)",
+                 (unsigned long)b, s_cfg.beacon_s, (unsigned long)k, s_cfg.ping_s);
+    }
+    s_beacon_eff_s = b;
+    s_ping_eff_s = k;
+    xSemaphoreGive(s_lock);
 }
 
 static void load_cfg(void)
@@ -588,6 +620,7 @@ static void link_task(void *arg)
         int64_t now = now_us();
         if (now >= next_cfg) {
             load_cfg();
+            update_intervals();
             next_cfg = now + 1000000;
         }
         size_t out_len = 0;
@@ -618,26 +651,26 @@ static void link_task(void *arg)
                 s_test.sent++;
                 s_test_waiting = true;
             }
-        } else if (s_cfg.role == ROLE_SERVER && s_cfg.ping_s && s_cfg.antenna_ok &&
+        } else if (s_cfg.role == ROLE_SERVER && s_ping_eff_s && s_cfg.antenna_ok &&
                    now >= s_quiet_until_us) {
             // (no keepalive while the peer runs its own PING exchange: it would collide with our PONGs)
             // Keepalive: one PING per online CLIENT every ping interval.
             for (int i = 0; i < LINK_NEIGH_MAX && out_len == 0; i++) {
                 neigh_t *n = &s_neigh[i];
                 if (is_online(n, now) && n->role == ROLE_CLIENT && now >= n->next_ping_us) {
-                    n->next_ping_us = now + s_cfg.ping_s * 1000000LL;
+                    n->next_ping_us = now + s_ping_eff_s * 1000000LL;
                     out_len = build_ping(buf, n, LINK_PING_MIN_FRAME, false, now);
                 }
             }
         }
-        bool beacon_due = s_cfg.beacon_s && s_cfg.antenna_ok && now >= next_beacon && !s_test.running;
+        bool beacon_due = s_beacon_eff_s && s_cfg.antenna_ok && now >= next_beacon && !s_test.running;
         if (beacon_due && now < s_quiet_until_us) {
             beacon_due = false;   // a PING exchange is in progress: try again shortly
             next_beacon = now + 500000;
         }
         if (beacon_due) {
             // +-20 % jitter so devices do not stay in step
-            int64_t iv = s_cfg.beacon_s * 1000000LL;
+            int64_t iv = s_beacon_eff_s * 1000000LL;
             next_beacon = now + iv * 8 / 10 + (int64_t)(esp_random() % (uint32_t)(iv * 4 / 10 / 1000 + 1)) * 1000;
         }
         xSemaphoreGive(s_lock);
@@ -756,6 +789,8 @@ void link_get_counters(link_counters_t *out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_cnt;
+    out->beacon_eff_s = s_beacon_eff_s;
+    out->ping_eff_s = s_ping_eff_s;
     xSemaphoreGive(s_lock);
 }
 
