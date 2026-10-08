@@ -59,6 +59,8 @@ typedef struct {
     uint32_t turns;
     uint32_t missed_total;
     uint32_t stale_rx;
+    uint32_t probes;            // bare POLLs after an unanswered turn
+    uint32_t duty_held;         // packets held back for lack of airtime
     uint32_t idle_ms;
     uint32_t queued;            // packets waiting
     uint32_t tx_new, tx_retx, tx_given_up;
@@ -89,6 +91,9 @@ typedef struct {
     uint32_t idle_max_ms;
     int32_t  switch_in_ms;      // pending profile switch, -1 = none
     uint32_t rescue_beacons;
+    uint32_t duty_waits;        // polls postponed by the duty-cycle limit
+    uint32_t join_dups;         // repeated JOIN_REQ answered without a session reset
+    uint32_t early_misses;      // turns ended early: no answer preamble after the POLL
     uint32_t joins;
     int      n;
     mac_session_info_t s[MAC_SESSIONS];

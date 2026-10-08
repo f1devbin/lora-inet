@@ -22,10 +22,12 @@ static const char *TAG = "mac";
 #define IDLE_MIN_MS         200
 #define IDLE_FLOOR_MS       1000
 #define IDLE_AIR_PCT        5
-#define MISSED_OFFLINE      5
-#define OFFLINE_POLL_MS     5000
+#define MISSED_OFFLINE      8    // 0.36^8 = 0.03 %: no false offline at 20 % loss each way
+#define OFFLINE_POLL_MS     2000
+#define MISS_RETRY_MS       500  // an unanswered idle POLL is repeated soon
 #define SESSION_DROP_S      120
 #define TURNAROUND_US       3000
+#define EARLY_MARGIN_US     60000   // scheduling jitter of the client's answer
 #define TURN_MARGIN_MS      150
 #define JOIN_RETRY_MIN_MS   2000
 #define JOIN_RETRY_SPAN_MS  3000
@@ -33,18 +35,22 @@ static const char *TAG = "mac";
 #define RESCUE_LISTEN_S     70
 #define RESCUE_PERIOD_S     300
 #define RESCUE_PERIOD_FAST_S 60
+#define RESCUE_BEACON_LEN   56   // upper bound of a BEACON with profile extension, for airtime
 #define RESCUE_AFTER_CHANGE_S 600
 #define REASM_TIMEOUT_US    15000000LL
-#define TRIES_NORMAL        4
-#define TRIES_HIGH          6
+#define TRIES_NORMAL        6    // lost turns are refunded; the age limit bounds the rest
+#define TRIES_HIGH          8
 #define AGE_LOW_US          10000000LL
 #define AGE_HIGH_US         60000000LL
 #define SLOT_TABLE_MAX      16
 #define PROFILE_DELAY_MIN_MS 1500
 
 // payload sizes
-#define POLL_LEN            8    // max_frames(1) max_ms(2) rssi(2) snr(1) boot_id(2)
-#define ACK_LEN             3    // rssi(2) snr(1)
+#define POLL_LEN            10   // max_frames(1) max_ms(2) rssi(2) snr(1) boot_id(2) idle_max(2, x100 ms)
+#define DUTY_POLL_SHARE     4    // idle polling uses at most 1/4 of a duty-cycle budget
+#define DUTY_RESERVE_DIV    10   // data stops when less than 1/10 of the budget is left
+#define ACK_LEN             6    // rssi(2) snr(1) idle_max(2, x100 ms) flags(1)
+#define ACKF_DUTY_LOW       0x01 // client is down to its duty-cycle reserve: poll it slowly
 #define JOIN_REQ_FIXED      17   // mac(6) nonce(8) services(1) first_seq(2) + name
 #define JOIN_RESP_LEN       21   // client mac(6) server mac(6) nonce(8) slot(1)  + boot(2) + first_seq(2)
 #define PROP_LEN            13   // profile(1) freq(4) sf(1) bw(1) cr(1) preamble(2) sync(1) switch_in_ms(2)
@@ -76,6 +82,13 @@ typedef struct {
     uint8_t  missed;
     int64_t  next_poll_us;
     uint32_t idle_ms;
+    uint32_t peer_idle_ms;      // client's own minimum idle interval (its duty-cycle limit)
+    bool     peer_duty_low;     // client reported it is down to its airtime reserve
+    bool     probe;             // last turn unanswered with frames in flight: ask for SACK first
+    uint32_t gen;               // session generation: changes with every accepted JOIN
+    uint32_t duty_held;         // packets held back: not enough airtime budget for all fragments
+    bool     held;              // the next packet is waiting for airtime
+    uint32_t probes;
     int64_t  last_heard_us;
     int64_t  offline_since_us;
     uint32_t turns;
@@ -116,6 +129,11 @@ static int64_t        s_turn_deadline_us;
 static int64_t        s_turn_poll_us;
 static bool           s_turn_first_rx;
 static bool           s_turn_sent;          // own frames of the turn have left the radio
+static bool           s_turn_heard;         // any frame of the client's answer received
+static int64_t        s_turn_early_us;      // no preamble by then: the turn is lost
+static uint32_t       s_early_misses;
+static bool           s_turn_duty_limited;  // data held back by the duty-cycle budget
+static uint32_t       s_duty_waits;         // polls postponed for lack of airtime
 static int64_t        s_turn_wait_us;       // answer window after the POLL
 static bool           s_turn_activity;
 static int64_t        s_next_rescue_us;
@@ -128,10 +146,15 @@ static uint8_t        s_server_mac[6];
 static uint16_t       s_server_boot;
 static bool           s_server_boot_known;
 static int64_t        s_last_poll_us;
+static uint32_t       s_server_idle_ms;     // server's idle POLL interval (from POLL), 0 = unknown
 static int64_t        s_last_server_us;
 static int64_t        s_join_due_us;
 static int64_t        s_join_retry_us;
 static uint8_t        s_join_nonce[8];
+static bool           s_join_fresh = true;  // next JOIN_REQ starts a new attempt (new nonce)
+static uint32_t       s_gen_ctr;
+static uint32_t       s_bulk_gen;
+static uint32_t       s_join_dups;          // repeated JOIN_REQ of the current attempt (server)
 static uint16_t       s_join_first_seq;
 static bool           s_turn_seen;          // SACK of the current server turn applied
 static int64_t        s_state_since_us;
@@ -175,7 +198,52 @@ uint32_t mac_idle_max_ms(void)
 {
     uint32_t pair = air_ms(FRAME_HDR_LEN + FRAME_SACK_LEN + POLL_LEN) + air_ms(FRAME_HDR_LEN + FRAME_SACK_LEN + ACK_LEN);
     uint32_t cap = pair * 100u / IDLE_AIR_PCT;
+    uint32_t budget = radio_ctl_duty_budget_ms();
+    if (budget != UINT32_MAX && budget > 0) {
+        // idle POLL+ACK pairs per hour must fit into budget / DUTY_POLL_SHARE
+        uint64_t d = (uint64_t)pair * 3600000u * DUTY_POLL_SHARE / budget;
+        if (d > cap) {
+            cap = d > 600000 ? 600000 : (uint32_t)d;
+        }
+    }
     return cap > IDLE_FLOOR_MS ? cap : IDLE_FLOOR_MS;
+}
+
+// Airtime still usable for data: the last 1/DUTY_RESERVE_DIV of the budget is kept for
+// POLL/ACK/BEACON so a saturated link degrades to slow polling instead of going silent.
+static uint32_t duty_data_left_ms(void)
+{
+    uint32_t left = radio_ctl_duty_left_ms();
+    if (left == UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    uint32_t reserve = radio_ctl_duty_budget_ms() / DUTY_RESERVE_DIV;
+    return left > reserve ? left - reserve : 0;
+}
+
+// Idle POLL interval for one client: the stricter of our and the client's airtime limits.
+static uint32_t sess_idle_max(const sess_t *s)
+{
+    uint32_t m = mac_idle_max_ms();
+    return s->peer_idle_ms > m ? s->peer_idle_ms : m;
+}
+
+// Fragments of one packet may be several poll intervals apart on a slow or duty-limited link.
+static int64_t reasm_timeout_us(const sess_t *s)
+{
+    uint32_t idle = sess_idle_max(s);
+    if (s_server_idle_ms > idle) {
+        idle = s_server_idle_ms;
+    }
+    int64_t t = (int64_t)idle * 3000;
+    return t > REASM_TIMEOUT_US ? t : REASM_TIMEOUT_US;
+}
+
+// Frames of a packet already on its way (later fragments, retransmissions) may use the
+// reserve: stopping half way would leave the receiver with a partial packet for minutes.
+static bool frame_continues(const arq_slot_t *a)
+{
+    return a->tries > 0 || (a->is_frag && frag_index(a->frag) > 0);
 }
 
 static uint32_t grant_ms(void)
@@ -263,16 +331,25 @@ static bool pktq_push(sess_t *s, uint8_t type, uint8_t prio, const uint8_t *data
     return true;
 }
 
-static bool pktq_pop(sess_t *s, pkt_t *out)
+static int pktq_best(const sess_t *s)
 {
     if (s->q_n == 0) {
-        return false;
+        return -1;
     }
     int best = 0;
     for (int i = 1; i < s->q_n; i++) {
         if (s->q[i].prio > s->q[best].prio) {
             best = i;
         }
+    }
+    return best;
+}
+
+static bool pktq_pop(sess_t *s, pkt_t *out)
+{
+    int best = pktq_best(s);
+    if (best < 0) {
+        return false;
     }
     *out = s->q[best];
     s->q_bytes -= out->len;
@@ -287,6 +364,28 @@ static void fill_window(sess_t *s, int64_t now)
 {
     while (arq_can_push(&s->arq)) {
         if (!s->cur.data) {
+            int b = pktq_best(s);
+            if (b < 0) {
+                return;
+            }
+            // Under a duty-cycle limit a packet is started only if all its fragments fit into
+            // the remaining budget: half a packet would wait for airtime up to an hour.
+            uint32_t left = duty_data_left_ms();
+            if (left != UINT32_MAX) {
+                size_t len = s->q[b].len;
+                size_t full = (len - 1) / ARQ_FRAME_MAX;
+                uint32_t need = (uint32_t)full * air_ms(FRAME_HDR_LEN + FRAME_SACK_LEN + ARQ_FRAME_MAX) +
+                                air_ms((uint8_t)(FRAME_HDR_LEN + FRAME_SACK_LEN + (len - full * ARQ_FRAME_MAX)));
+                need += air_ms(FRAME_HDR_LEN + FRAME_SACK_LEN + POLL_LEN);
+                if (need > left) {
+                    if (!s->held) {
+                        s->duty_held++;
+                    }
+                    s->held = true;
+                    return;
+                }
+            }
+            s->held = false;
             if (!pktq_pop(s, &s->cur)) {
                 return;
             }
@@ -299,7 +398,7 @@ static void fill_window(sess_t *s, int64_t now)
         bool high = s->cur.prio >= 2;
         arq_push(&s->arq, s->cur.type, s->cur.prio, frag, frag ? frag_field(s->cur_idx, s->cur_cnt) : 0,
                  s->cur.data + off, (uint8_t)n, high ? TRIES_HIGH : TRIES_NORMAL,
-                 now + (high ? AGE_HIGH_US : AGE_LOW_US));
+                 high ? AGE_HIGH_US : AGE_LOW_US);
         if (++s->cur_idx >= s->cur_cnt) {
             pkt_free(&s->cur);
         }
@@ -448,6 +547,12 @@ static void server_join_req(const frame_hdr_t *h, const uint8_t *p, size_t plen,
         }
     }
     sess_t *s = &s_sess[i];
+    if (s->used && memcmp(s->mac, p, 6) == 0 && memcmp(s->join_nonce, p + 6, 8) == 0) {
+        s->resp_pending = true;   // our JOIN_RESP was lost: answer again, keep the session
+        s->last_heard_us = now;
+        s_join_dups++;
+        return;
+    }
     if (s_turn_active && s_turn_idx == i) {
         s_turn_active = false;   // the client restarted during its turn
     }
@@ -464,6 +569,7 @@ static void server_join_req(const frame_hdr_t *h, const uint8_t *p, size_t plen,
     s->idle_ms = IDLE_MIN_MS;
     s->last_heard_us = now;
     s->next_poll_us = now + 100000;
+    s->gen = ++s_gen_ctr;
     s_joins++;
     ESP_LOGI(TAG, "JOIN %02X%02X%02X%02X%02X%02X -> slot %u", p[0], p[1], p[2], p[3], p[4], p[5], slot);
 }
@@ -483,6 +589,9 @@ static void server_end_turn(int64_t now, bool answered)
         s->missed++;
         s->missed_total++;
         arq_turn_lost(&s->arq, now);    // no feedback: everything goes again, tries refunded
+        // Most frames of the lost turn usually arrived and only the answer was lost: a bare
+        // POLL (a few ms of air) fetches the SACK before anything is resent.
+        s->probe = arq_in_flight(&s->arq) > 0;
         link_int_exchange(s->mac, false, 0, false, 0, 0);
         if (s->missed >= MISSED_OFFLINE && s->online) {
             s->online = false;
@@ -490,13 +599,17 @@ static void server_end_turn(int64_t now, bool answered)
             ESP_LOGW(TAG, "slot %u offline (%u polls unanswered)", s->slot, s->missed);
         }
     }
+    uint32_t idle_cap = sess_idle_max(s);
     if (!s->online) {
-        s->next_poll_us = now + OFFLINE_POLL_MS * 1000LL;
-    } else if (s_turn_activity || sess_has_tx(s)) {
+        s->next_poll_us = now + (int64_t)(idle_cap > OFFLINE_POLL_MS ? idle_cap : OFFLINE_POLL_MS) * 1000;
+    } else if (s_turn_activity || (sess_has_tx(s) && !s_turn_duty_limited && !s->peer_duty_low && !s->held)) {
         s->idle_ms = IDLE_MIN_MS;
         s->next_poll_us = now;            // more to do: next turn right away
+    } else if (!answered) {
+        // idle POLL lost: repeat soon, unless the airtime limit stretches the interval
+        s->next_poll_us = now + (int64_t)(idle_cap > IDLE_FLOOR_MS ? idle_cap : MISS_RETRY_MS) * 1000;
     } else {
-        uint32_t max = mac_idle_max_ms();
+        uint32_t max = idle_cap;
         s->idle_ms = s->idle_ms * 2 > max ? max : s->idle_ms * 2;
         s->next_poll_us = now + (int64_t)s->idle_ms * 1000;
     }
@@ -517,6 +630,9 @@ static void server_rx(const frame_hdr_t *h, const uint8_t *p, size_t plen, int16
     // An answer belongs to the current turn only once our POLL is out: a late answer to the
     // previous turn can arrive while this turn's frames still wait in the radio queue.
     bool in_turn = s_turn_active && s_turn_idx == i && now >= s_turn_poll_us && radio_ctl_tx_idle();
+    if (in_turn) {
+        s_turn_heard = true;
+    }
     if (s_turn_active && s_turn_idx == i && !in_turn) {
         s->stale_rx++;
     }
@@ -528,12 +644,17 @@ static void server_rx(const frame_hdr_t *h, const uint8_t *p, size_t plen, int16
         }
     }
     if (h->type == FT_ACK) {
-        bool rv = plen >= ACK_LEN && (int16_t)get_u16(p) != I16_NONE;
+        if (plen >= ACK_LEN) {
+            s->peer_idle_ms = (uint32_t)get_u16(p + 3) * 100u;
+            s->peer_duty_low = (p[5] & ACKF_DUTY_LOW) != 0;
+        }
+        bool rv = plen >= 3 && (int16_t)get_u16(p) != I16_NONE;
         if (in_turn) {
             link_int_exchange(s->mac, true, (int32_t)((now - s_turn_poll_us) / 1000), rv,
                               rv ? (int16_t)get_u16(p) : 0, rv ? (int8_t)p[2] : 0);
         }
     } else if (h->flags & FF_ACKREQ) {
+        s->peer_duty_low = false;
         if (in_turn) {
             s_turn_activity = true;
             if (s_turn_first_rx && h->flags & FF_EOT) {
@@ -560,6 +681,9 @@ static void client_set_state(client_state_t st, int64_t now)
     if (st != s_cstate) {
         static const char *const n[] = { "searching", "joined", "rescue listen" };
         ESP_LOGI(TAG, "client state: %s -> %s", n[s_cstate], n[st]);
+    }
+    if (st == CS_SEARCH && st != s_cstate) {
+        s_join_fresh = true;
     }
     s_cstate = st;
     s_state_since_us = now;
@@ -600,6 +724,7 @@ static void client_join_resp(const uint8_t *p, size_t plen, int64_t now)
     sess_t *s = &s_sess[0];
     sess_reset(s);
     s->used = true;
+    s->gen = ++s_gen_ctr;
     s->slot = ADDR_SERVER;
     memcpy(s->mac, p + 6, 6);
     memcpy(s_server_mac, p + 6, 6);
@@ -636,6 +761,9 @@ static void client_answer(const uint8_t *p, size_t plen, int16_t rssi, int8_t sn
         if (n > 0 && used_ms + f_ms > max_ms) {
             break;
         }
+        if (!frame_continues(a) && used_ms + f_ms > duty_data_left_ms()) {
+            break;   // duty-cycle budget: answer with a bare ACK
+        }
         used_ms += f_ms;
         lens[n] = build_data(buf[n], s, a, ADDR_SERVER, s_my_slot, false, now);
         n++;
@@ -650,6 +778,8 @@ static void client_answer(const uint8_t *p, size_t plen, int16_t rssi, int8_t sn
                                 0, 0, ab, bits);
         put_u16(f + h, (uint16_t)rssi);
         f[h + 2] = (uint8_t)snr_q4;
+        put_u16(f + h + 3, (uint16_t)((mac_idle_max_ms() + 99) / 100));
+        f[h + 5] = duty_data_left_ms() == 0 ? ACKF_DUTY_LOW : 0;
         link_int_send(f, h + ACK_LEN, nb);
     } else {
         buf[n - 1][1] |= FF_EOT;   // flags byte of the last frame
@@ -690,6 +820,7 @@ static void client_rx(const frame_hdr_t *h, const uint8_t *p, size_t plen, int16
                 client_lost(now, "server restarted");
                 return;
             }
+            s_server_idle_ms = plen >= 10 ? (uint32_t)get_u16(p + 8) * 100u : 0;
             bool rv = (int16_t)get_u16(p + 3) != I16_NONE;
             link_int_exchange(s->mac, true, -1, rv, rv ? (int16_t)get_u16(p + 3) : 0, rv ? (int8_t)p[5] : 0);
         }
@@ -768,7 +899,7 @@ static void server_tick(int64_t now, mac_out_t *out)
             continue;
         }
         arq_expire(&s->arq, now);
-        reasm_expire(&s->reasm, now, REASM_TIMEOUT_US);
+        reasm_expire(&s->reasm, now, reasm_timeout_us(s));
         if (!s->online && now - s->offline_since_us > SESSION_DROP_S * 1000000LL && !(s_turn_active && s_turn_idx == i)) {
             ESP_LOGW(TAG, "slot %u dropped (offline %d s)", s->slot, SESSION_DROP_S);
             sess_reset(s);
@@ -784,9 +915,20 @@ static void server_tick(int64_t now, mac_out_t *out)
             s_turn_poll_us = end;
         }
         s_turn_deadline_us = s_turn_poll_us + s_turn_wait_us;
+        // The client answers TURNAROUND_US after our POLL; its preamble is detectable within
+        // preamble + 12 symbols. Silence after that means the POLL or the answer was lost, so
+        // the rest of the answer window (up to the full grant) need not be waited out.
+        lora_params_t lp;
+        radio_ctl_get_applied(&lp);
+        uint32_t bw = lora_bw_hz(lp.bw);
+        int64_t sym_us = bw ? ((int64_t)1000000 << lp.sf) / bw : 1000;
+        s_turn_early_us = s_turn_poll_us + TURNAROUND_US + sym_us * (lp.preamble + 12) + EARLY_MARGIN_US;
     }
     if (s_turn_active) {
         if (now >= s_turn_deadline_us) {
+            server_end_turn(now, false);
+        } else if (!s_turn_heard && now >= s_turn_early_us && !radio_ctl_rx_signal()) {
+            s_early_misses++;
             server_end_turn(now, false);
         } else {
             return;
@@ -827,7 +969,22 @@ static void server_tick(int64_t now, mac_out_t *out)
         for (int i = 0; i < MAC_SESSIONS; i++) {
             need_fast |= s_sess[i].used && !s_sess[i].online;
         }
-        s_next_rescue_us = now + (need_fast ? RESCUE_PERIOD_FAST_S : RESCUE_PERIOD_S) * 1000000LL;
+        int64_t period_us = (need_fast ? RESCUE_PERIOD_FAST_S : RESCUE_PERIOD_S) * 1000000LL;
+        uint32_t budget = radio_ctl_duty_budget_ms();
+        if (budget != UINT32_MAX && budget > 0) {
+            // rescue BEACONs (slow profile) take at most 1/10 of the airtime budget
+            lora_params_t cur, rp;
+            radio_ctl_get_applied(&cur);
+            mac_rescue_params(&rp, cur.power_dbm);
+            int64_t min_us = (int64_t)(lora_airtime_us(&rp, RESCUE_BEACON_LEN) / 1000 + 1) * 3600000LL * 10 / budget * 1000;
+            if (period_us < min_us) {
+                period_us = min_us;
+            }
+        }
+        s_next_rescue_us = now + period_us;
+        if (duty_data_left_ms() == 0) {
+            return;   // down to the reserve: polls first
+        }
         out->action = MAC_ACT_RESCUE_BEACON;
         return;
     }
@@ -843,10 +1000,28 @@ static void server_tick(int64_t now, mac_out_t *out)
         return;
     }
     sess_t *s = &s_sess[best];
+    uint32_t poll_air = air_ms(FRAME_HDR_LEN + FRAME_SACK_LEN + POLL_LEN);
+    if (radio_ctl_duty_left_ms() < poll_air) {
+        s->next_poll_us = now + 1000000;   // out of airtime: not a missed poll, just wait
+        s_duty_waits++;
+        return;
+    }
     fill_window(s, now);
     uint32_t turn_ms = 0;
     arq_slot_t *a;
-    while (out->n < MAC_TURN_FRAMES && (a = arq_next_tx(&s->arq))) {
+    uint32_t data_left = duty_data_left_ms();
+    s_turn_duty_limited = false;
+    bool probe = s->probe;
+    s->probe = false;
+    if (probe) {
+        s->probes++;
+    }
+    while (!probe && out->n < MAC_TURN_FRAMES && (a = arq_next_tx(&s->arq))) {
+        if (!frame_continues(a) &&
+            turn_ms + air_ms((uint8_t)(FRAME_HDR_LEN + FRAME_SACK_LEN + a->len)) + poll_air > data_left) {
+            s_turn_duty_limited = true;
+            break;
+        }
         out->len[out->n] = (uint8_t)build_data(out->buf[out->n], s, a, s->slot, ADDR_SERVER, false, now);
         turn_ms += air_ms(out->len[out->n]);
         out->n++;
@@ -862,6 +1037,7 @@ static void server_tick(int64_t now, mac_out_t *out)
     put_u16(f + h + 3, s->have_rx ? (uint16_t)s->last_rssi : I16_NONE);
     f[h + 5] = s->have_rx ? (uint8_t)s->last_snr_q4 : I8_NONE;
     put_u16(f + h + 6, s_boot_id);
+    put_u16(f + h + 8, (uint16_t)((sess_idle_max(s) + 99) / 100));
     out->len[out->n] = (uint8_t)(h + POLL_LEN);
     turn_ms += air_ms(out->len[out->n]);
     out->n++;
@@ -869,6 +1045,7 @@ static void server_tick(int64_t now, mac_out_t *out)
     s_turn_idx = best;
     s_turn_first_rx = false;
     s_turn_sent = false;
+    s_turn_heard = false;
     s_turn_activity = out->n > 1;
     s_turn_poll_us = now + (int64_t)turn_ms * 1000;   // POLL leaves after the data frames
     s_turn_wait_us = (int64_t)(g + air_ms(FRAME_HDR_LEN + FRAME_SACK_LEN + ACK_LEN) + TURN_MARGIN_MS) * 1000;
@@ -880,7 +1057,7 @@ static void client_tick(int64_t now, mac_out_t *out)
     sess_t *s = &s_sess[0];
     if (s->used) {
         arq_expire(&s->arq, now);
-        reasm_expire(&s->reasm, now, REASM_TIMEOUT_US);
+        reasm_expire(&s->reasm, now, reasm_timeout_us(s));
     }
     if (s_switch_pending && now >= s_switch_at_us) {
         s_switch_pending = false;
@@ -891,6 +1068,9 @@ static void client_tick(int64_t now, mac_out_t *out)
         return;
     }
     uint32_t idle_max = mac_idle_max_ms();
+    if (s_server_idle_ms > idle_max) {
+        idle_max = s_server_idle_ms;
+    }
     switch (s_cstate) {
     case CS_JOINED: {
         int64_t lost_after = (int64_t)(idle_max * 4 > 15000 ? idle_max * 4 : 15000) * 1000;
@@ -909,8 +1089,13 @@ static void client_tick(int64_t now, mac_out_t *out)
         if (s_join_due_us && now >= s_join_due_us && link_int_antenna() && !link_int_busy(now)) {
             s_join_due_us = 0;
             s_join_retry_us = now + JOIN_RETRY_MIN_MS * 1000LL + (int64_t)(esp_random() % JOIN_RETRY_SPAN_MS) * 1000;
-            esp_fill_random(s_join_nonce, sizeof(s_join_nonce));
-            s_join_first_seq = (uint16_t)esp_random();
+            if (s_join_fresh) {
+                // Retries of one attempt repeat nonce and first seq: the server answers them
+                // without resetting a session it may already have started to use.
+                esp_fill_random(s_join_nonce, sizeof(s_join_nonce));
+                s_join_first_seq = (uint16_t)esp_random();
+                s_join_fresh = false;
+            }
             uint8_t *f = out->buf[out->n];
             size_t h = link_int_hdr(f, FT_JOIN_REQ, 3 << FF_PRIO_SHIFT, ADDR_SERVER, ADDR_UNREG, 0, 0, 0, 0);
             memcpy(f + h, s_own_mac, 6);
@@ -958,8 +1143,8 @@ void mac_tick(int64_t now, mac_out_t *out)
     // bulk test progress (both roles)
     if (s_bulk.running && s_bulk_sess >= 0) {
         sess_t *s = &s_sess[s_bulk_sess];
-        if (!s->used) {
-            strlcpy(s_bulk.error, "session lost", sizeof(s_bulk.error));
+        if (!s->used || s->gen != s_bulk_gen) {
+            strlcpy(s_bulk.error, s->used ? "session replaced by a new JOIN" : "session lost", sizeof(s_bulk.error));
             s_bulk.running = false;
             s_bulk.done = true;
             return;
@@ -1089,6 +1274,9 @@ void mac_get_status(mac_status_t *out)
     out->idle_max_ms = mac_idle_max_ms();
     out->switch_in_ms = s_switch_pending ? (int32_t)((s_switch_at_us - esp_timer_get_time()) / 1000) : -1;
     out->rescue_beacons = s_rescue_beacons;
+    out->duty_waits = s_duty_waits;
+    out->join_dups = s_join_dups;
+    out->early_misses = s_early_misses;
     out->joins = s_joins;
     for (int i = 0; i < MAC_SESSIONS; i++) {
         sess_t *s = &s_sess[i];
@@ -1104,6 +1292,8 @@ void mac_get_status(mac_status_t *out)
         o->turns = s->turns;
         o->missed_total = s->missed_total;
         o->stale_rx = s->stale_rx;
+        o->probes = s->probes;
+        o->duty_held = s->duty_held;
         o->idle_ms = s->idle_ms;
         o->queued = (uint32_t)s->q_n + (s->cur.data ? 1u : 0u);
         o->tx_new = s->arq.tx_new;
@@ -1159,6 +1349,7 @@ esp_err_t mac_bulk_start(uint32_t bytes, uint32_t pkt_size, const char **why)
         s_bulk.bytes = bytes;
         s_bulk.pkt_size = pkt_size;
         s_bulk_sess = target;
+        s_bulk_gen = s_sess[target].gen;
         s_bulk_start_us = esp_timer_get_time();
         s_bulk_retx0 = s_sess[target].arq.tx_retx;
         s_bulk_given0 = s_sess[target].arq.tx_given_up;
