@@ -395,3 +395,15 @@ uint32_t radio_ctl_airtime_us(uint8_t len)
     xSemaphoreGive(s_lock);
     return lora_airtime_us(&p, len);
 }
+
+bool radio_ctl_duty_ok(uint8_t len)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lora_params_t p = s_st.params;
+    uint32_t used = s_st.stats.duty_used_ms, budget = s_st.stats.duty_budget_ms;
+    xSemaphoreGive(s_lock);
+    if (budget == UINT32_MAX) {
+        return true;
+    }
+    return (uint64_t)used + lora_airtime_us(&p, len) / 1000 <= budget;
+}

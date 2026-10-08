@@ -7,7 +7,11 @@
 #include "app/health.h"
 #include "app/recovery.h"
 #include "app/safe_apply.h"
+#include "app/survey.h"
+#include "app/survey_log.h"
+#include "hw/sdcard.h"
 #include "link/link.h"
+#include <time.h>
 #include "net/dns_server.h"
 #include "net/net_plan.h"
 #include "app/version.h"
@@ -267,6 +271,53 @@ cJSON *status_to_json(const dev_status_t *st)
     cJSON_AddNumberToObject(c, "pings_lost", lc.pings_lost);
     cJSON_AddNumberToObject(k, "beacon_eff_s", lc.beacon_eff_s);
     cJSON_AddNumberToObject(k, "ping_eff_s", lc.ping_eff_s);
+
+    survey_state_t sv;
+    survey_get(&sv);
+    cJSON *s = cJSON_AddObjectToObject(root, "survey");
+    cJSON_AddBoolToObject(s, "on", sv.on);
+    cJSON_AddNumberToObject(s, "interval_s", sv.interval_s);
+    cJSON_AddBoolToObject(s, "have_reply", sv.have_reply);
+    cJSON_AddNumberToObject(s, "reply_age_s", sv.reply_age_s);
+    cJSON_AddBoolToObject(s, "no_link", sv.no_link);
+    cJSON_AddBoolToObject(s, "tx_off", sv.tx_off);
+    cJSON_AddBoolToObject(s, "duty_skip", sv.duty_skip);
+    if (sv.have_reply) {
+        cJSON_AddNumberToObject(s, "rssi_down", sv.rssi_down);
+        cJSON_AddNumberToObject(s, "snr_down", sv.snr_down);
+        if (sv.up_valid) {
+            cJSON_AddNumberToObject(s, "rssi_up", sv.rssi_up);
+            cJSON_AddNumberToObject(s, "snr_up", sv.snr_up);
+        }
+        cJSON_AddNumberToObject(s, "rtt_ms", sv.rtt_ms);
+        cJSON_AddNumberToObject(s, "level", sv.level);
+    }
+    cJSON_AddNumberToObject(s, "loss_pct", sv.loss_pct);
+    cJSON_AddNumberToObject(s, "pings", sv.pings);
+    cJSON_AddNumberToObject(s, "replies", sv.replies);
+    cJSON_AddNumberToObject(s, "lost", sv.lost);
+    cJSON_AddNumberToObject(s, "skipped", sv.skipped);
+    cJSON_AddNumberToObject(s, "battery_pct", board_battery_pct(st->bat_mv));
+
+    slog_status_t ls;
+    survey_log_get_status(&ls);
+    cJSON *g = cJSON_AddObjectToObject(root, "storage");
+    cJSON_AddStringToObject(g, "backend", ls.backend == SLOG_SD ? "sd" : ls.backend == SLOG_FLASH ? "flash" : "off");
+    cJSON_AddBoolToObject(g, "sd_mounted", ls.sd_mounted);
+    cJSON_AddBoolToObject(g, "sd_error", ls.sd_error);
+    cJSON_AddStringToObject(g, "sd_file", ls.sd_file);
+    cJSON_AddNumberToObject(g, "sd_total_mb", (double)(ls.sd_total / (1024 * 1024)));
+    cJSON_AddNumberToObject(g, "sd_free_mb", (double)(ls.sd_free / (1024 * 1024)));
+    cJSON_AddNumberToObject(g, "flash_records", ls.flash_records);
+    cJSON_AddNumberToObject(g, "flash_capacity", ls.flash_capacity);
+    cJSON_AddNumberToObject(g, "written", ls.written);
+    cJSON_AddNumberToObject(g, "dropped", ls.dropped);
+    cJSON_AddNumberToObject(g, "session", ls.session);
+    time_t now_t = time(NULL);
+    cJSON_AddBoolToObject(root, "time_synced", now_t >= 1700000000);
+    if (now_t >= 1700000000) {
+        cJSON_AddNumberToObject(root, "unix_s", (double)now_t);
+    }
 
     link_neigh_t nb[LINK_NEIGH_MAX];
     int n = link_neighbours(nb, LINK_NEIGH_MAX);

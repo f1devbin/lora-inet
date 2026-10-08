@@ -53,3 +53,6 @@ void      radio_ctl_set_rx_cb(radio_rx_cb_t cb);
 // peer time to switch from TX to RX. ESP_ERR_INVALID_STATE: TX disabled (antenna) or no radio.
 esp_err_t radio_ctl_send(const uint8_t *data, uint8_t len, int64_t not_before_us);
 uint32_t  radio_ctl_airtime_us(uint8_t len);          // with the current parameters
+// True if a frame of len bytes fits the duty-cycle budget right now (estimate from the last
+// accounting update, at most 1 s old).
+bool      radio_ctl_duty_ok(uint8_t len);

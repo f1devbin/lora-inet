@@ -8,6 +8,8 @@
 #include "app/recovery.h"
 #include "app/safe_apply.h"
 #include "app/status.h"
+#include "app/survey.h"
+#include "app/survey_log.h"
 #include "app/version.h"
 #include "crypto/hash.h"
 #include "esp_log.h"
@@ -16,6 +18,7 @@
 #include "freertos/task.h"
 #include "hw/board_io.h"
 #include "hw/oled.h"
+#include "hw/sdcard.h"
 #include "link/link.h"
 #include "net/net_plan.h"
 #include "net/wifi_mgr.h"
@@ -67,6 +70,7 @@ static void log_startup(const app_config_t *cfg)
              cfg->antenna_ok ? "enabled" : "DISABLED until the antenna is confirmed (web LoRa page / 'antenna yes')",
              cfg->beacon_interval_s, cfg->ping_interval_s);
     ESP_LOGI(TAG, "Tunnel    : not implemented (stage 8)");
+    ESP_LOGI(TAG, "Survey    : %s, SD card %s", cfg->survey_on ? "ON" : "off", sdcard_mounted() ? "mounted" : "not present");
     ESP_LOGI(TAG, "Web pass  : %s", cfg->web_pass_is_default ? "generated (shown on OLED; serial: 'pass show')" : "set by user");
     if (st.recovery) {
         ESP_LOGW(TAG, "RECOVERY  : %lus left; AP/web password = recovery password (serial: 'appass show')",
@@ -78,6 +82,121 @@ static void log_startup(const app_config_t *cfg)
     }
     ESP_LOGI(TAG, "Heap      : free %lu, largest block %lu", (unsigned long)st.heap_free,
              (unsigned long)st.heap_largest);
+}
+
+// ---------------------------------------------------------------- survey screens
+
+static void draw_level_bar(int x, int y, uint8_t level)
+{
+    for (int i = 0; i < 5; i++) {
+        int h = 4 + i * 3;   // rising bars
+        if (i < level) {
+            oled_fill_rect(x + i * 11, y + 16 - h, 9, h, true);
+        } else {
+            oled_rect(x + i * 11, y + 16 - h, 9, h);
+        }
+    }
+}
+
+static void storage_label(char *out, size_t n)
+{
+    slog_status_t ls;
+    survey_log_get_status(&ls);
+    if (ls.backend == SLOG_SD) {
+        snprintf(out, n, "SD");
+    } else {
+        snprintf(out, n, "F%lu", (unsigned long)ls.flash_records);
+    }
+}
+
+// CLIENT: big numbers of the last answer; first line server->me, second line me->server.
+static void oled_survey_client(const dev_status_t *st)
+{
+    survey_state_t s;
+    survey_get(&s);
+    char line[48], store[12];
+    oled_clear();
+    storage_label(store, sizeof(store));
+    if (s.tx_off) {
+        oled_big(0, 0, "TX OFF", 3);
+        oled_text(4, 0, "antenna not confirmed", 1);
+    } else if (s.no_link || !s.have_reply) {
+        oled_big(0, 0, s.have_reply ? "NO LINK" : "WAIT..", 3);
+        if (s.have_reply) {
+            snprintf(line, sizeof(line), "last %lus ago", (unsigned long)s.reply_age_s);
+            oled_big(0, 28, line, 1);
+        }
+        snprintf(line, sizeof(line), "loss %d%%", s.loss_pct < 0 ? 0 : s.loss_pct);
+        oled_big(0, 40, line, 2);
+    } else {
+        snprintf(line, sizeof(line), "%c%d %+.0f", OLED_GLYPH_DOWN, s.rssi_down, s.snr_down);
+        oled_big(0, 0, line, 3);
+        if (s.up_valid) {
+            snprintf(line, sizeof(line), "%c%d %+.0f %d%%", OLED_GLYPH_UP, s.rssi_up, s.snr_up,
+                     s.loss_pct < 0 ? 0 : s.loss_pct);
+        } else {
+            snprintf(line, sizeof(line), "%c--  %d%%", OLED_GLYPH_UP, s.loss_pct < 0 ? 0 : s.loss_pct);
+        }
+        oled_big(0, 26, line, 2);
+        draw_level_bar(0, 44, s.level);
+        snprintf(line, sizeof(line), "%lus", (unsigned long)s.reply_age_s);
+        oled_big(70, 46, line, 2);
+    }
+    uint8_t bat = board_battery_pct(st->bat_mv);
+    const radio_status_t *r = &st->radio;
+    if (s.duty_skip) {
+        snprintf(line, sizeof(line), "DUTY LIMIT: skip  %s", store);
+    } else if (bat != 255) {
+        snprintf(line, sizeof(line), "%.4s %ddBm B%u%% %s", lora_profile_name(r->profile), r->params.power_dbm, bat, store);
+    } else {
+        snprintf(line, sizeof(line), "%.4s %ddBm USB %s", lora_profile_name(r->profile), r->params.power_dbm, store);
+    }
+    oled_text(7, 0, line, 1);
+    oled_flush();
+}
+
+// SERVER: clients two per page (name + age, RSSI/SNR as heard by the server); pages every 4 s.
+static void oled_survey_server(const dev_status_t *st, uint32_t tick)
+{
+    link_neigh_t nb[LINK_NEIGH_MAX];
+    int n = link_neighbours(nb, LINK_NEIGH_MAX);
+    link_neigh_t cl[LINK_NEIGH_MAX];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (nb[i].role != ROLE_SERVER) {
+            cl[k++] = nb[i];
+        }
+    }
+    char line[24];
+    oled_clear();
+    if (k == 0) {
+        oled_big(0, 0, "NO", 3);
+        oled_big(0, 28, "CLIENTS", 3);
+        oled_flush();
+        return;
+    }
+    int pages = (k + 1) / 2;
+    int page = (int)((tick / 4) % (uint32_t)pages);
+    for (int j = 0; j < 2; j++) {
+        int i = page * 2 + j;
+        if (i >= k) {
+            break;
+        }
+        int y = j * 32;
+        snprintf(line, sizeof(line), "%.6s %lus", cl[i].name, (unsigned long)cl[i].age_s);
+        oled_big(0, y, line, 2);
+        if (!cl[i].online) {
+            oled_big(0, y + 16, "NO LINK", 2);
+        } else {
+            snprintf(line, sizeof(line), "%d %+.0f", cl[i].rssi, cl[i].snr);
+            oled_big(0, y + 16, line, 2);
+        }
+    }
+    if (pages > 1) {
+        snprintf(line, sizeof(line), "%d/%d", page + 1, pages);
+        oled_text(7, 18, line, 1);
+    }
+    oled_flush();
 }
 
 static void oled_render(const dev_status_t *st, const app_config_t *cfg)
@@ -176,10 +295,19 @@ static void status_task(void *arg)
         status_collect(&st);
         config_get(&cfg);
 
-        // Heartbeat 0.5 Hz; fast blink in recovery or while a change awaits confirmation.
-        board_led_set((st.recovery || st.apply_pending) ? true : tick % 2 == 0);
+        // Heartbeat 0.5 Hz (steady on in recovery / pending confirmation). In survey mode the LED
+        // only shows the answers (flash patterns).
+        if (!cfg.survey_on && !board_led_busy()) {
+            board_led_set((st.recovery || st.apply_pending) ? true : tick % 2 == 0);
+        }
         if (oled_present()) {
-            oled_render(&st, &cfg);
+            if (cfg.survey_on && !st.recovery && cfg.role == ROLE_SERVER) {
+                oled_survey_server(&st, tick);
+            } else if (cfg.survey_on && !st.recovery) {
+                oled_survey_client(&st);
+            } else {
+                oled_render(&st, &cfg);
+            }
         }
         memset(&cfg, 0, sizeof(cfg));
 
@@ -236,6 +364,12 @@ void app_main(void)
     // Radio failure must not block the management AP (failsafe).
     health_set(HEALTH_RADIO, radio_ctl_init(&cfg) == ESP_OK);
     link_start();
+    // SD card first (no error without a card), then the journal and the survey task.
+    sdcard_init();
+    if (survey_log_init() != ESP_OK) {
+        ESP_LOGE(TAG, "survey journal unavailable");
+    }
+    survey_start_task();
 
     bool rec = recovery_active();
     ESP_ERROR_CHECK(wifi_mgr_start(&cfg, rec ? recovery_password() : NULL, rec));
@@ -257,5 +391,5 @@ void app_main(void)
     // OTA rollback protection: a pending image is confirmed only after a stable self-check.
     health_start();
 
-    xTaskCreate(status_task, "status", 4096, NULL, 3, NULL);
+    xTaskCreate(status_task, "status", 6144, NULL, 3, NULL);
 }

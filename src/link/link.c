@@ -82,6 +82,7 @@ typedef struct {
     int64_t  sent_us;
     int64_t  deadline_us;
     bool     test;
+    bool     survey;
 } outstanding_t;
 
 typedef struct {
@@ -109,6 +110,7 @@ static const uint8_t     s_zero_mac[6];
 static int64_t           s_quiet_until_us;   // no own BEACON / keepalive before this time
 static uint32_t          s_beacon_eff_s;     // effective intervals after the airtime caps
 static uint32_t          s_ping_eff_s;
+static link_survey_hooks_t s_hooks;
 static uint32_t          s_test_drops_start;
 
 // ---------------------------------------------------------------- helpers
@@ -328,7 +330,7 @@ static void send_beacon(void)
 }
 
 // Sends a PING to neighbour n (caller holds s_lock; the frame goes out after unlocking).
-static size_t build_ping(uint8_t *buf, neigh_t *n, uint16_t frame_len, bool test, int64_t now)
+static size_t build_ping(uint8_t *buf, neigh_t *n, uint16_t frame_len, bool test, bool survey, int64_t now)
 {
     if (frame_len < LINK_PING_MIN_FRAME) {
         frame_len = LINK_PING_MIN_FRAME;
@@ -367,7 +369,7 @@ static size_t build_ping(uint8_t *buf, neigh_t *n, uint16_t frame_len, bool test
         }
     }
     s_out[slot] = (outstanding_t){
-        .used = true, .seq = seq, .sent_us = now, .test = test,
+        .used = true, .seq = seq, .sent_us = now, .test = test, .survey = survey,
         .deadline_us = now + 2LL * air + PING_TIMEOUT_MIN_MS * 1000LL,
     };
     memcpy(s_out[slot].mac, n->mac, 6);
@@ -401,6 +403,9 @@ static void on_ping(const frame_hdr_t *h, const uint8_t *p, size_t plen, size_t 
         n->remote_valid = true;
         n->remote_rssi = r_rssi;
         n->remote_snr_q4 = r_snr;
+    }
+    if (s_hooks.ping_rx) {
+        s_hooks.ping_rx(n->mac, rssi, snr_q4, r_rssi, r_snr);
     }
 
     uint8_t buf[FRAME_MAX_LEN];
@@ -436,7 +441,8 @@ static void on_pong(const frame_hdr_t *h, const uint8_t *p, size_t plen, neigh_t
     uint16_t echo = get_u16(p + 12);
     outstanding_t *o = NULL;
     for (int i = 0; i < OUTSTANDING_MAX; i++) {
-        if (s_out[i].used && s_out[i].seq == echo && memcmp(s_out[i].mac, n->mac, 6) == 0) {
+        if (s_out[i].used && s_out[i].seq == echo &&
+            (memcmp(s_out[i].mac, n->mac, 6) == 0 || memcmp(s_out[i].mac, s_zero_mac, 6) == 0)) {
             o = &s_out[i];
             break;
         }
@@ -456,6 +462,9 @@ static void on_pong(const frame_hdr_t *h, const uint8_t *p, size_t plen, neigh_t
     n->remote_rssi = (int16_t)get_u16(p + 14);
     n->remote_snr_q4 = (int8_t)p[16];
     loss_push(n, true);
+    if (o->survey && s_hooks.pong) {
+        s_hooks.pong(n->mac, rssi, snr_q4, n->remote_rssi, n->remote_snr_q4, (uint32_t)rtt);
+    }
 
     if (o->test && s_test.running) {
         uint16_t k = s_test.received++;
@@ -578,6 +587,9 @@ static void expire_outstanding(int64_t now)
         if (n) {
             loss_push(n, false);
         }
+        if (o->survey && s_hooks.lost) {
+            s_hooks.lost(o->mac);
+        }
         if (o->test && s_test.running) {
             s_test_waiting = false;
             s_test_next_us = now + TEST_GAP_MS * 1000LL;
@@ -647,7 +659,7 @@ static void link_task(void *arg)
                 finish_test(now, test_started);
                 test_started = 0;
             } else if (!s_test_waiting && now >= s_test_next_us) {
-                out_len = build_ping(buf, n, s_test.frame_len, true, now);
+                out_len = build_ping(buf, n, s_test.frame_len, true, false, now);
                 s_test.sent++;
                 s_test_waiting = true;
             }
@@ -659,7 +671,7 @@ static void link_task(void *arg)
                 neigh_t *n = &s_neigh[i];
                 if (is_online(n, now) && n->role == ROLE_CLIENT && now >= n->next_ping_us) {
                     n->next_ping_us = now + s_ping_eff_s * 1000000LL;
-                    out_len = build_ping(buf, n, LINK_PING_MIN_FRAME, false, now);
+                    out_len = build_ping(buf, n, LINK_PING_MIN_FRAME, false, false, now);
                 }
             }
         }
@@ -776,6 +788,41 @@ esp_err_t link_test_start(uint16_t count, uint16_t frame_len, const char **why)
         xSemaphoreGive(s_lock);
     }
     return err;
+}
+
+esp_err_t link_survey_ping(bool *to_peer)
+{
+    int64_t now = now_us();
+    uint8_t buf[FRAME_MAX_LEN];
+    size_t len = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_cfg.antenna_ok) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_test.running) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    neigh_t *n = peer_locked(now);
+    neigh_t anyone;
+    if (!n) {   // peer not heard recently: ask anyone (the server answers)
+        memset(&anyone, 0, sizeof(anyone));
+        anyone.rtt_ms = -1;
+        n = &anyone;
+    }
+    *to_peer = n != &anyone;
+    len = build_ping(buf, n, LINK_PING_MIN_FRAME, false, true, now);
+    xSemaphoreGive(s_lock);
+    send_frame(buf, len, 0);
+    return ESP_OK;
+}
+
+void link_set_survey_hooks(const link_survey_hooks_t *h)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_hooks = *h;
+    xSemaphoreGive(s_lock);
 }
 
 void link_test_get(link_test_t *out)

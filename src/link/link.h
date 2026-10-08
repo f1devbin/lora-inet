@@ -91,3 +91,16 @@ esp_err_t link_test_start(uint16_t count, uint16_t frame_len, const char **why);
 void      link_test_get(link_test_t *out);
 void      link_get_counters(link_counters_t *out);
 const char *link_state(void);   // "up", "down", "no peer", "tx off" ...
+
+// Coverage survey (see app/survey.h). Callbacks run in the radio or link task: keep them short.
+typedef struct {
+    // PONG for a survey PING: how we heard it and how the peer heard our PING
+    void (*pong)(const uint8_t mac[6], int16_t rssi, int8_t snr_q4, int16_t r_rssi, int8_t r_snr_q4, uint32_t rtt_ms);
+    void (*lost)(const uint8_t mac[6]);
+    // any PING received (SERVER side of a survey); r_* = how the pinger hears us (0x7FFF / 0x7F = n/a)
+    void (*ping_rx)(const uint8_t mac[6], int16_t rssi, int8_t snr_q4, int16_t r_rssi, int8_t r_snr_q4);
+} link_survey_hooks_t;
+
+void      link_set_survey_hooks(const link_survey_hooks_t *h);
+// Sends one 32-byte survey PING to the peer (or to anyone if the peer was not heard recently).
+esp_err_t link_survey_ping(bool *to_peer);

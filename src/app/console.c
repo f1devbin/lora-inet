@@ -9,6 +9,9 @@
 #include "app/safe_apply.h"
 #include "app/version.h"
 #include "driver/uart.h"
+#include "app/survey.h"
+#include "app/survey_log.h"
+#include "hw/sdcard.h"
 #include "link/link.h"
 #include "radio/radio_ctl.h"
 #include "esp_log.h"
@@ -339,6 +342,55 @@ static void cmd_lora_test(const char *args)
     }
 }
 
+static void cmd_survey(const char *arg)
+{
+    app_config_t c;
+    config_get(&c);
+    if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
+        c.survey_on = arg[1] == 'n';
+        printf(config_update(&c) == ESP_OK ? "\nOK survey %s\n" : "\nERROR saving failed\n", c.survey_on ? "ON" : "off");
+    } else if (strncmp(arg, "mark", 4) == 0) {
+        survey_mark(arg[4] == ' ' ? arg + 5 : "");
+        printf("\nOK point marked\n");
+    } else if (strcmp(arg, "show") == 0) {
+        survey_state_t s;
+        survey_get(&s);
+        slog_status_t ls;
+        survey_log_get_status(&ls);
+        printf("\nOK survey %s, interval %lu s, pings %lu, replies %lu, lost %lu, skipped (duty) %lu, loss20 %d%%\n",
+               s.on ? "ON" : "off", (unsigned long)s.interval_s, (unsigned long)s.pings, (unsigned long)s.replies,
+               (unsigned long)s.lost, (unsigned long)s.skipped, s.loss_pct);
+        if (s.have_reply) {
+            printf("   last %lus ago: down %d dBm %.1f dB, up %d dBm %.1f dB, RTT %lu ms, level %u%s\n",
+                   (unsigned long)s.reply_age_s, s.rssi_down, s.snr_down, s.up_valid ? s.rssi_up : 0,
+                   s.up_valid ? s.snr_up : 0.0f, (unsigned long)s.rtt_ms, s.level, s.no_link ? ", NO LINK" : "");
+        }
+        printf("   journal %s%s%s, flash ring %lu/%lu, written %lu, dropped %lu, session %u\n",
+               ls.backend == SLOG_SD ? "SD " : ls.backend == SLOG_FLASH ? "flash" : "off",
+               ls.backend == SLOG_SD ? ls.sd_file : "", ls.sd_error ? " (SD error/full)" : "",
+               (unsigned long)ls.flash_records, (unsigned long)ls.flash_capacity, (unsigned long)ls.written,
+               (unsigned long)ls.dropped, ls.session);
+    } else {
+        printf("\nERROR use 'survey on|off|show|mark [note]'\n");
+    }
+    memset(&c, 0, sizeof(c));
+}
+
+static void cmd_sd(void)
+{
+    if (!sdcard_mounted()) {
+        sdcard_mount();
+    }
+    sdcard_status_t s;
+    sdcard_get_status(&s);
+    if (!s.mounted) {
+        printf("\nOK no SD card (mount attempts failed: %lu)\n", (unsigned long)s.errors);
+        return;
+    }
+    printf("\nOK SD %s, %llu MB total, %llu MB free\n", s.type, (unsigned long long)(s.total_bytes >> 20),
+           (unsigned long long)(s.free_bytes >> 20));
+}
+
 static void handle(char *line)
 {
     if (line[0] == '\0') {
@@ -348,7 +400,7 @@ static void handle(char *line)
         printf("\nOK commands: id | role show | role set <server|client> | ap show | appass show | "
                "appass set <new> | pass show | pass set <new> | config show | config confirm | "
                "config rollback | factory-reset confirm | reboot | antenna show|yes|no | radio show | "
-               "radio power <2..17> | radio profile <fast|balanced|range> | neigh | lora ping | lora test [count] [size]\n");
+               "radio power <2..17> | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | lora ping | lora test [count] [size]\n");
     } else if (strcmp(line, "id") == 0) {
         app_config_t c;
         config_get(&c);
@@ -400,6 +452,10 @@ static void handle(char *line)
         cmd_radio_power(line + 12);
     } else if (strncmp(line, "radio profile ", 14) == 0) {
         cmd_radio_profile(line + 14);
+    } else if (strncmp(line, "survey ", 7) == 0) {
+        cmd_survey(line + 7);
+    } else if (strcmp(line, "sd") == 0) {
+        cmd_sd();
     } else if (strcmp(line, "neigh") == 0) {
         cmd_neigh();
     } else if (strcmp(line, "lora ping") == 0) {
