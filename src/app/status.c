@@ -11,6 +11,7 @@
 #include "app/survey_log.h"
 #include "hw/sdcard.h"
 #include "link/link.h"
+#include "link/mac.h"
 #include <time.h>
 #include "net/dns_server.h"
 #include "net/net_plan.h"
@@ -256,6 +257,52 @@ cJSON *status_to_json(const dev_status_t *st)
         cJSON_AddNumberToObject(t, "airtime_ms", tst.airtime_ms);
         cJSON_AddNumberToObject(t, "tx_dropped", tst.tx_dropped);
     }
+    mac_status_t ms;   // ~0.9 KB on the stack: status task and httpd both build this JSON
+    mac_get_status(&ms);
+    cJSON *m = cJSON_AddObjectToObject(k, "mac");
+    cJSON_AddStringToObject(m, "state", ms.state);
+    cJSON_AddNumberToObject(m, "slot", ms.slot);
+    cJSON_AddNumberToObject(m, "idle_max_ms", ms.idle_max_ms);
+    cJSON_AddNumberToObject(m, "switch_in_ms", ms.switch_in_ms);
+    cJSON_AddNumberToObject(m, "joins", ms.joins);
+    cJSON_AddNumberToObject(m, "rescue_beacons", ms.rescue_beacons);
+    cJSON *sa = cJSON_AddArrayToObject(m, "sessions");
+    for (int i = 0; i < ms.n; i++) {
+        const mac_session_info_t *x = &ms.s[i];
+        cJSON *o = cJSON_CreateObject();
+        char id[13];
+        snprintf(id, sizeof(id), "%02X%02X%02X%02X%02X%02X", x->mac[0], x->mac[1], x->mac[2], x->mac[3], x->mac[4], x->mac[5]);
+        cJSON_AddStringToObject(o, "id", id);
+        cJSON_AddNumberToObject(o, "slot", x->slot);
+        cJSON_AddBoolToObject(o, "online", x->online);
+        cJSON_AddNumberToObject(o, "turns", x->turns);
+        cJSON_AddNumberToObject(o, "missed", x->missed_total);
+        cJSON_AddNumberToObject(o, "stale", x->stale_rx);
+        cJSON_AddNumberToObject(o, "idle_ms", x->idle_ms);
+        cJSON_AddNumberToObject(o, "queued", x->queued);
+        cJSON_AddNumberToObject(o, "tx_new", x->tx_new);
+        cJSON_AddNumberToObject(o, "tx_retx", x->tx_retx);
+        cJSON_AddNumberToObject(o, "tx_given_up", x->tx_given_up);
+        cJSON_AddNumberToObject(o, "rx_delivered", x->rx_delivered);
+        cJSON_AddNumberToObject(o, "rx_dup", x->rx_dup);
+        cJSON_AddNumberToObject(o, "reasm_done", x->reasm_done);
+        cJSON_AddNumberToObject(o, "reasm_timeouts", x->reasm_timeouts);
+        cJSON_AddNumberToObject(o, "test_rx_bytes", x->test_rx_bytes);
+        cJSON_AddItemToArray(sa, o);
+    }
+    if (ms.bulk.running || ms.bulk.done) {
+        cJSON *b = cJSON_AddObjectToObject(m, "bulk");
+        cJSON_AddBoolToObject(b, "running", ms.bulk.running);
+        cJSON_AddStringToObject(b, "error", ms.bulk.error);
+        cJSON_AddNumberToObject(b, "bytes", ms.bulk.bytes);
+        cJSON_AddNumberToObject(b, "pkt_size", ms.bulk.pkt_size);
+        cJSON_AddNumberToObject(b, "queued_bytes", ms.bulk.queued_bytes);
+        cJSON_AddNumberToObject(b, "duration_ms", ms.bulk.duration_ms);
+        cJSON_AddNumberToObject(b, "goodput_bps", ms.bulk.goodput_bps);
+        cJSON_AddNumberToObject(b, "retx", ms.bulk.retx);
+        cJSON_AddNumberToObject(b, "given_up", ms.bulk.given_up);
+    }
+
     link_counters_t lc;
     link_get_counters(&lc);
     cJSON *c = cJSON_AddObjectToObject(k, "counters");

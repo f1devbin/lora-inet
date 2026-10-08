@@ -13,6 +13,7 @@
 #include "app/survey_log.h"
 #include "hw/sdcard.h"
 #include "link/link.h"
+#include "link/mac.h"
 #include "radio/radio_ctl.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -261,11 +262,12 @@ static void cmd_radio_profile(const char *arg)
     lora_profile_apply((lora_profile_t)prof, &c.lora);
     esp_err_t err = config_update(&c);
     if (err == ESP_OK) {
-        err = radio_ctl_apply(&c);
+        err = link_radio_apply(&c);
     }
+    bool server = c.role == ROLE_SERVER;
     memset(&c, 0, sizeof(c));
     if (err == ESP_OK) {
-        printf("\nOK profile %s (switch the peer too)\n", up);
+        printf("\nOK profile %s (%s)\n", up, server ? "joined clients follow at the agreed time" : "local only");
     } else {
         printf("\nERROR %s\n", esp_err_to_name(err));
     }
@@ -391,6 +393,67 @@ static void cmd_sd(void)
            (unsigned long long)(s.free_bytes >> 20));
 }
 
+static void cmd_link_show(void)
+{
+    static mac_status_t m;
+    mac_get_status(&m);
+    printf("\nOK link %s, state %s%s, boot %04X, idle POLL up to %lu ms, joins %lu, rescue BEACONs %lu",
+           link_state(), m.state, "", m.boot_id, (unsigned long)m.idle_max_ms, (unsigned long)m.joins,
+           (unsigned long)m.rescue_beacons);
+    if (m.role != ROLE_SERVER && m.slot) {
+        printf(", own slot %u", m.slot);
+    }
+    if (m.switch_in_ms >= 0) {
+        printf(", PROFILE SWITCH in %ld ms", (long)m.switch_in_ms);
+    }
+    printf("\n");
+    for (int i = 0; i < m.n; i++) {
+        const mac_session_info_t *s = &m.s[i];
+        printf("   slot %u %02X%02X%02X%02X%02X%02X %s turns %lu missed %lu stale %lu idle %lu ms queued %lu | tx new %lu retx %lu "
+               "gave up %lu | rx %lu dup %lu skip %lu | reasm %lu timeout %lu evicted %lu | test rx %lu B\n",
+               s->slot, s->mac[0], s->mac[1], s->mac[2], s->mac[3], s->mac[4], s->mac[5],
+               s->online ? "online" : "OFFLINE", (unsigned long)s->turns, (unsigned long)s->missed_total, (unsigned long)s->stale_rx,
+               (unsigned long)s->idle_ms, (unsigned long)s->queued, (unsigned long)s->tx_new,
+               (unsigned long)s->tx_retx, (unsigned long)s->tx_given_up, (unsigned long)s->rx_delivered,
+               (unsigned long)s->rx_dup, (unsigned long)s->rx_skipped, (unsigned long)s->reasm_done,
+               (unsigned long)s->reasm_timeouts, (unsigned long)s->reasm_dropped, (unsigned long)s->test_rx_bytes);
+    }
+}
+
+// Blocks the console task until the transfer ends.
+static void cmd_lora_bulk(const char *args)
+{
+    int bytes = 10000, pkt = 1000;
+    if (args && *args) {
+        sscanf(args, "%d %d", &bytes, &pkt);
+    }
+    const char *why = NULL;
+    if (mac_bulk_start((uint32_t)bytes, (uint32_t)pkt, &why) != ESP_OK) {
+        printf("\nERROR %s\n", why ? why : "cannot start");
+        return;
+    }
+    static mac_status_t m;
+    for (int i = 0; i < 6000; i++) {   // up to 10 min
+        vTaskDelay(pdMS_TO_TICKS(100));
+        mac_get_status(&m);
+        if (!m.bulk.running) {
+            break;
+        }
+    }
+    if (m.bulk.running) {
+        printf("\nERROR still running after 10 min (%lu of %lu B queued)\n", (unsigned long)m.bulk.queued_bytes,
+               (unsigned long)m.bulk.bytes);
+        return;
+    }
+    if (m.bulk.error[0]) {
+        printf("\nERROR bulk test: %s\n", m.bulk.error);
+        return;
+    }
+    printf("\nOK bulk %lu B in packets of %lu B: %lu ms, goodput %lu bit/s, retransmissions %lu, given up %lu\n",
+           (unsigned long)m.bulk.bytes, (unsigned long)m.bulk.pkt_size, (unsigned long)m.bulk.duration_ms,
+           (unsigned long)m.bulk.goodput_bps, (unsigned long)m.bulk.retx, (unsigned long)m.bulk.given_up);
+}
+
 static void handle(char *line)
 {
     if (line[0] == '\0') {
@@ -400,7 +463,7 @@ static void handle(char *line)
         printf("\nOK commands: id | role show | role set <server|client> | ap show | appass show | "
                "appass set <new> | pass show | pass set <new> | config show | config confirm | "
                "config rollback | factory-reset confirm | reboot | antenna show|yes|no | radio show | "
-               "radio power <2..17> | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | lora ping | lora test [count] [size]\n");
+               "radio power <2..17> | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct>\n");
     } else if (strcmp(line, "id") == 0) {
         app_config_t c;
         config_get(&c);
@@ -456,6 +519,13 @@ static void handle(char *line)
         cmd_survey(line + 7);
     } else if (strcmp(line, "sd") == 0) {
         cmd_sd();
+    } else if (strncmp(line, "lora drop ", 10) == 0) {
+        link_sim_drop((uint8_t)atoi(line + 10));
+        printf("\nOK dropping %d %% of received frames until reboot (test only)\n", atoi(line + 10));
+    } else if (strcmp(line, "link show") == 0) {
+        cmd_link_show();
+    } else if (strcmp(line, "lora bulk") == 0 || strncmp(line, "lora bulk ", 10) == 0) {
+        cmd_lora_bulk(line[9] ? line + 10 : "");
     } else if (strcmp(line, "neigh") == 0) {
         cmd_neigh();
     } else if (strcmp(line, "lora ping") == 0) {

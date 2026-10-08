@@ -760,7 +760,7 @@ static esp_err_t apply_common(httpd_req_t *req, bool commit)
             res = send_error(req, "500 Internal Server Error", "saving failed");
         } else {
             if (cs.radio) {
-                radio_ctl_apply(&cand);
+                link_radio_apply(&cand);
             }
             cJSON *o = cJSON_CreateObject();
             cJSON_AddBoolToObject(o, "ok", true);
@@ -775,7 +775,7 @@ static esp_err_t apply_common(httpd_req_t *req, bool commit)
         res = send_error(req, "500 Internal Server Error", "saving failed");
     } else {
         if (!cs.reboot && cs.radio) {
-            radio_ctl_apply(&cand);
+            link_radio_apply(&cand);
         }
         cJSON *o = cJSON_CreateObject();
         cJSON_AddBoolToObject(o, "ok", true);
