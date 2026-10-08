@@ -1,8 +1,11 @@
-# 4 MB flash, two OTA slots; 'survey' = coverage journal ring without an SD card (4096 x 32 B)
-# Name,    Type, SubType, Offset,   Size
-nvs,       data, nvs,     0x9000,   0x6000
-otadata,   data, ota,     0xf000,   0x2000
-phy_init,  data, phy,     0x11000,  0x1000
-ota_0,     app,  ota_0,   0x20000,  0x1E0000
-ota_1,     app,  ota_1,   0x200000, 0x1E0000
-survey,    data, 0x40,    0x3E0000, 0x20000
+# Partition table B (4 MB flash), introduced before OTA (stage 6). Rationale: docs/HARDWARE.md#flash-layout
+# NVS starts at 0x9000 as in table A, so settings survive the change (tools/migrate_partitions.sh).
+# Name,    Type, SubType,  Offset,   Size
+nvs,       data, nvs,      0x9000,   0xA000
+otadata,   data, ota,      0x13000,  0x2000
+phy_init,  data, phy,      0x15000,  0x1000
+survey,    data, 0x40,     0x16000,  0xA000
+ota_0,     app,  ota_0,    0x20000,  0x1D0000
+ota_1,     app,  ota_1,    0x1F0000, 0x1D0000
+coredump,  data, coredump, 0x3C0000, 0x10000
+stats,     data, littlefs, 0x3D0000, 0x30000

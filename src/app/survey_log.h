@@ -4,8 +4,8 @@
 // Primary medium: microSD (FAT32), one CSV file per session in /sd/survey/
 // (survey_YYYYMMDD_HHMMSS.csv, or survey_sNNNN.csv while the time is unknown). Buffered writes,
 // fflush + fsync every SURVEY_SD_SYNC_S, so a power cut loses at most the last few points.
-// Fallback: a ring of 32-byte records in the internal flash partition "survey" (128 KB =
-// 4096 records, oldest overwritten), written in batches of 16 records to limit wear. A write
+// Fallback: a ring of 32-byte records in the internal flash partition "survey" (40 KB =
+// 1280 records, oldest overwritten), written in batches of 16 records to limit wear. A write
 // error or a full card switches to the flash ring without stopping the survey; the card is
 // retried every SURVEY_SD_RETRY_S.
 

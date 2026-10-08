@@ -20,3 +20,7 @@ CONFIG_LWIP_IPV4_NAPT=y
 
 # Logging
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# Core dump to flash (partition "coredump", 64 KB) for post-mortem analysis of remote boards
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y

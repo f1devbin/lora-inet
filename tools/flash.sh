@@ -3,6 +3,9 @@
 #
 # Usage: tools/flash.sh <serial-port> [--erase]
 #   --erase   erase the whole flash first (first install: removes old NVS data, e.g. Meshtastic)
+#
+# The otadata address is taken from partitions.csv, so the script follows the partition table.
+# Changing the partition table on a board that already runs this firmware: tools/migrate_partitions.sh
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
@@ -13,17 +16,21 @@ PORT=$1
 ERASE=${2:-}
 ESPTOOL=${ESPTOOL:-esptool}
 BUILD=${BUILD:-.pio/build/tlora_v21_16}
+TABLE=${TABLE:-partitions.csv}
 
 for f in bootloader.bin partitions.bin ota_data_initial.bin firmware.bin; do
     [[ -f "$BUILD/$f" ]] || { echo "missing $BUILD/$f — run 'pio run' first" >&2; exit 1; }
 done
+OTADATA=$(awk -F, '$1 ~ /^[ \t]*otadata[ \t]*$/ { gsub(/[ \t]/, "", $4); print $4 }' "$TABLE")
+APP0=$(awk -F, '$1 ~ /^[ \t]*ota_0[ \t]*$/ { gsub(/[ \t]/, "", $4); print $4 }' "$TABLE")
+[[ -n "$OTADATA" && -n "$APP0" ]] || { echo "otadata / ota_0 not found in $TABLE" >&2; exit 1; }
 
 if [[ "$ERASE" == "--erase" ]]; then
     "$ESPTOOL" --chip esp32 --port "$PORT" --baud 921600 erase-flash
 fi
 "$ESPTOOL" --chip esp32 --port "$PORT" --baud 921600 write-flash -z \
     --flash-mode keep --flash-freq keep --flash-size keep \
-    0x1000  "$BUILD/bootloader.bin" \
-    0x8000  "$BUILD/partitions.bin" \
-    0xf000  "$BUILD/ota_data_initial.bin" \
-    0x20000 "$BUILD/firmware.bin"
+    0x1000     "$BUILD/bootloader.bin" \
+    0x8000     "$BUILD/partitions.bin" \
+    "$OTADATA" "$BUILD/ota_data_initial.bin" \
+    "$APP0"    "$BUILD/firmware.bin"
