@@ -32,7 +32,8 @@ typedef struct {
     uint8_t  len;
     int64_t  first_tx_us;  // 0 = not sent yet
     int64_t  last_tx_us;
-    int64_t  expire_us;    // give up after this time (0 = no age limit)
+    int64_t  max_age_us;   // age limit counted from the first transmission (0 = none)
+    int64_t  expire_us;    // set at the first transmission (0 = not sent yet / no limit)
     uint8_t  data[ARQ_FRAME_MAX];
 } arq_slot_t;
 
@@ -67,7 +68,7 @@ int      arq_free_slots(const arq_t *a);
 bool     arq_can_push(const arq_t *a);
 // Adds a new frame; returns the slot or NULL if the window is full.
 arq_slot_t *arq_push(arq_t *a, uint8_t type, uint8_t prio, bool is_frag, uint8_t frag,
-                     const uint8_t *data, uint8_t len, uint8_t max_tries, int64_t expire_us);
+                     const uint8_t *data, uint8_t len, uint8_t max_tries, int64_t max_age_us);
 // Next frame to transmit (highest prio, oldest seq first, retransmissions before new frames of the
 // same prio), or NULL. The caller transmits it and calls arq_mark_sent().
 arq_slot_t *arq_next_tx(arq_t *a);

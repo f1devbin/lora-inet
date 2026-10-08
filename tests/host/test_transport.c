@@ -96,7 +96,7 @@ static void test_tx_window(void)
     CHECK(arq_turn_start(&a, 9000) == 4);
     CHECK(arq_free_slots(&a) == ARQ_WIN && a.tx_given_up == 4);
     // lost turns do not consume tries; the age limit still applies
-    CHECK(arq_push(&a, 0x70, 0, false, 0, d, 4, 2, 100000) != NULL);
+    CHECK(arq_push(&a, 0x70, 0, false, 0, d, 4, 2, 50000) != NULL);
     for (int t = 0; t < 10; t++) {
         CHECK(arq_turn_lost(&a, 10000 + t * 1000) == 0);
         s = arq_next_tx(&a);
@@ -105,9 +105,14 @@ static void test_tx_window(void)
     }
     CHECK(arq_turn_lost(&a, 100000) == 1);
     CHECK(arq_free_slots(&a) == ARQ_WIN);
-    // age limit
+    // age limit counts from the first transmission, not from the push
     CHECK(arq_push(&a, 0x70, 0, false, 0, d, 4, 10, 5000) != NULL);
-    CHECK(arq_expire(&a, 6000) == 1);
+    CHECK(arq_expire(&a, 200000) == 0);
+    s = arq_next_tx(&a);
+    CHECK(s != NULL);
+    arq_mark_sent(&a, s, 300000);
+    CHECK(arq_expire(&a, 304999) == 0);
+    CHECK(arq_expire(&a, 305000) == 1);
 }
 
 static void test_reasm(void)

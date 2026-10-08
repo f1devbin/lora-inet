@@ -54,7 +54,7 @@ bool arq_can_push(const arq_t *a)
 }
 
 arq_slot_t *arq_push(arq_t *a, uint8_t type, uint8_t prio, bool is_frag, uint8_t frag,
-                     const uint8_t *data, uint8_t len, uint8_t max_tries, int64_t expire_us)
+                     const uint8_t *data, uint8_t len, uint8_t max_tries, int64_t max_age_us)
 {
     if (len > ARQ_FRAME_MAX || !arq_can_push(a)) {
         return NULL;
@@ -74,7 +74,10 @@ arq_slot_t *arq_push(arq_t *a, uint8_t type, uint8_t prio, bool is_frag, uint8_t
         s->frag = frag;
         s->seq = a->next_seq++;
         s->len = len;
-        s->expire_us = expire_us;
+        // A frame waiting for airtime (duty-cycle limit, busy channel) does not age: only
+        // the time since its first transmission counts.
+        s->max_age_us = max_age_us;
+        s->expire_us = 0;
         memcpy(s->data, data, len);
         return s;
     }
@@ -101,6 +104,7 @@ void arq_mark_sent(arq_t *a, arq_slot_t *s, int64_t now_us)
 {
     if (s->tries == 0) {
         s->first_tx_us = now_us;
+        s->expire_us = s->max_age_us ? now_us + s->max_age_us : 0;
         a->tx_new++;
     } else {
         a->tx_retx++;
