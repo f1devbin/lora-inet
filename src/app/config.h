@@ -27,6 +27,8 @@ typedef enum {
 #define SVC_TUNNEL       0x01   // IP tunnel
 #define SVC_DATA         0x02   // MQTT <-> LoRa data channel
 #define CFG_HOP_LIMIT_DEFAULT 2
+#define CFG_PING_INTERVAL_DEFAULT   10
+#define CFG_BEACON_INTERVAL_DEFAULT 30
 
 typedef struct {
     uint8_t  role;                        // device_role_t
@@ -72,6 +74,11 @@ typedef struct {
 
     // v4
     bool     ap_mgmt_off;                 // SERVER only: explicitly turn the management AP off
+
+    // v5
+    bool     antenna_ok;                  // user confirmed an antenna is connected: no TX before that
+    uint8_t  ping_interval_s;             // SERVER keepalive PING per peer, 0 = off
+    uint8_t  beacon_interval_s;           // presence BEACON, 0 = off
 } app_config_t;
 // Layout changes require a new config version and a migration: see app/config_layouts.h.
 

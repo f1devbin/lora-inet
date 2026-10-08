@@ -100,6 +100,10 @@ static void set_defaults(app_config_t *c)
 
     c->setup_done      = false;
     strlcpy(c->name, c->ap_ssid, sizeof(c->name));
+
+    c->antenna_ok        = false;   // TX stays off until the user confirms the antenna
+    c->ping_interval_s   = CFG_PING_INTERVAL_DEFAULT;
+    c->beacon_interval_s = CFG_BEACON_INTERVAL_DEFAULT;
 }
 
 // ---------------------------------------------------------------- core keys

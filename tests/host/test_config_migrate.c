@@ -96,6 +96,7 @@ static void test_v1(void)
     CHECK(out.setup_done);                          // password was changed -> set up
     CHECK(strcmp(out.name, "LoRaGW-EEFF") == 0);
     CHECK(!out.ap_mgmt_off);
+    CHECK(!out.antenna_ok && out.ping_interval_s == CFG_PING_INTERVAL_DEFAULT);
 }
 
 static void test_v2(void)
@@ -130,6 +131,25 @@ static void test_v3(void)
     check_common(&out);
     CHECK(out.setup_done && strcmp(out.name, "dacha-gw") == 0);
     CHECK(!out.ap_mgmt_off);                        // management AP stays on after migration
+    CHECK(!out.antenna_ok);
+}
+
+static void test_v4(void)
+{
+    printf("v4 -> current\n");
+    cfg_v4_t v4;
+    memset(&v4, 0, sizeof(v4));
+    FILL_COMMON(v4);
+    v4.setup_done = true;
+    strcpy(v4.name, "home-gw");
+    v4.ap_mgmt_off = true;
+    size_t len = make_blob(s_buf, 4, &v4, sizeof(v4));
+    app_config_t out;
+    CHECK(config_decode(s_buf, len, &out, NULL) == CFG_DECODE_MIGRATED);
+    check_common(&out);
+    CHECK(out.setup_done && strcmp(out.name, "home-gw") == 0 && out.ap_mgmt_off);
+    CHECK(!out.antenna_ok);                         // TX needs a fresh confirmation
+    CHECK(out.ping_interval_s == CFG_PING_INTERVAL_DEFAULT && out.beacon_interval_s == CFG_BEACON_INTERVAL_DEFAULT);
 }
 
 static void test_current_roundtrip(void)
@@ -141,6 +161,9 @@ static void test_current_roundtrip(void)
     in.setup_done = true;
     strcpy(in.name, "dacha-gw");
     in.ap_mgmt_off = true;
+    in.antenna_ok = true;
+    in.ping_interval_s = 5;
+    in.beacon_interval_s = 60;
     size_t len = config_encode(&in, s_buf, sizeof(s_buf));
     CHECK(len == config_blob_size());
     app_config_t out;
@@ -184,6 +207,7 @@ int main(void)
     test_v1();
     test_v2();
     test_v3();
+    test_v4();
     test_current_roundtrip();
     test_invalid();
     printf(s_failed ? "FAILED: %d check(s)\n" : "all config migration tests passed\n", s_failed);
