@@ -1,4 +1,4 @@
 #pragma once
 
 #define FW_NAME     "lora-inet"
-#define FW_VERSION  "0.3.0-survey"
+#define FW_VERSION  "0.4.0-stage3"
