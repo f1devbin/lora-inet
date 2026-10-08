@@ -76,6 +76,7 @@ typedef struct {
     uint32_t pongs_tx;
     uint32_t pongs_rx;
     uint32_t pings_lost;        // no PONG within the timeout
+    uint32_t rx_sim_dropped;    // test: frames dropped by 'lora drop'
     uint32_t beacon_eff_s;      // BEACON interval after the 1 % airtime cap (0 = off)
     uint32_t ping_eff_s;        // keepalive interval after the 2 % airtime cap (0 = off)
 } link_counters_t;
@@ -104,3 +105,11 @@ typedef struct {
 void      link_set_survey_hooks(const link_survey_hooks_t *h);
 // Sends one 32-byte survey PING to the peer (or to anyone if the peer was not heard recently).
 esp_err_t link_survey_ping(bool *to_peer);
+
+// Applies radio settings from the web UI / console. On a SERVER with joined clients a change of
+// the shared parameters (frequency, SF, BW, CR, preamble, sync word) is negotiated over the air
+// and applied at the agreed time; power and TX gates apply at once.
+esp_err_t link_radio_apply(const app_config_t *cand);
+
+// Test only: drop pct % of received frames (0 = off). Not saved, reset at reboot.
+void      link_sim_drop(uint8_t pct);

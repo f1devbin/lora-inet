@@ -11,6 +11,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link/frame.h"
+#include "link/link_int.h"
+#include "link/mac.h"
 #include "radio/radio_ctl.h"
 
 static const char *TAG = "link";
@@ -57,8 +59,8 @@ typedef struct {
     float    snr_avg;
     uint32_t rx_frames;
     uint32_t rx_lost;
-    bool     seq_valid;
-    uint16_t last_seq;
+    bool     ctr_valid;
+    uint32_t last_ctr;
     uint32_t pings;
     uint32_t pongs;
     uint32_t loss_bits;      // 1 = answered, newest in bit 0
@@ -112,6 +114,7 @@ static uint32_t          s_beacon_eff_s;     // effective intervals after the ai
 static uint32_t          s_ping_eff_s;
 static link_survey_hooks_t s_hooks;
 static uint32_t          s_test_drops_start;
+static uint8_t           s_sim_drop_pct;    // test only: drop received frames (not saved)
 
 // ---------------------------------------------------------------- helpers
 
@@ -151,11 +154,11 @@ static void update_intervals(void)
 {
     size_t beacon_len = FRAME_HDR_LEN + BEACON_FIXED_LEN + strnlen(s_cfg.name, CFG_NAME_MAX);
     uint32_t b = capped_interval_s(s_cfg.beacon_s, radio_ctl_airtime_us((uint8_t)beacon_len), BEACON_AIR_PCT);
-    uint32_t k = capped_interval_s(s_cfg.ping_s, 2 * radio_ctl_airtime_us(LINK_PING_MIN_FRAME), KEEPALIVE_AIR_PCT);
+    uint32_t k = (mac_idle_max_ms() + 999) / 1000;   // stage 3: max idle POLL interval
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (b != s_beacon_eff_s || k != s_ping_eff_s) {
-        ESP_LOGI(TAG, "intervals: BEACON %lu s (set %u), keepalive %lu s (set %u)",
-                 (unsigned long)b, s_cfg.beacon_s, (unsigned long)k, s_cfg.ping_s);
+        ESP_LOGI(TAG, "intervals: BEACON %lu s (set %u), idle POLL up to %lu s",
+                 (unsigned long)b, s_cfg.beacon_s, (unsigned long)k);
     }
     s_beacon_eff_s = b;
     s_ping_eff_s = k;
@@ -243,6 +246,34 @@ static neigh_t *get_neigh(const uint8_t mac[6], int64_t now)
     return n;
 }
 
+// Frame loss from gaps in the sender's ctr (every transmission increments it).
+static void neigh_count_rx(neigh_t *n, uint32_t ctr)
+{
+    n->rx_frames++;
+    if (n->ctr_valid) {
+        uint32_t d = ctr - n->last_ctr;
+        if (d >= 2 && d <= SEQ_GAP_MAX) {
+            n->rx_lost += d - 1u;
+        }
+    }
+    n->ctr_valid = true;
+    n->last_ctr = ctr;
+}
+
+static void neigh_rx_signal(neigh_t *n, int16_t rssi, int8_t snr_q4, int64_t now)
+{
+    n->last_seen_us = now;
+    n->rssi = rssi;
+    n->snr_q4 = snr_q4;
+    if (n->rx_frames == 0) {
+        n->rssi_avg = rssi;
+        n->snr_avg = snr_q4 / 4.0f;
+    } else {
+        n->rssi_avg += EWMA_ALPHA * (rssi - n->rssi_avg);
+        n->snr_avg += EWMA_ALPHA * (snr_q4 / 4.0f - n->snr_avg);
+    }
+}
+
 static int loss_pct(const neigh_t *n)
 {
     if (n->loss_n == 0) {
@@ -313,17 +344,19 @@ static void send_frame(const uint8_t *buf, size_t len, int64_t not_before)
     }
 }
 
-static void send_beacon(void)
+static void send_beacon(bool rescue)
 {
-    uint8_t buf[FRAME_HDR_LEN + BEACON_FIXED_LEN + CFG_NAME_MAX];
+    uint8_t buf[FRAME_HDR_LEN + BEACON_FIXED_LEN + 16 + CFG_NAME_MAX];
     xSemaphoreTake(s_lock, portMAX_DELAY);
     size_t n = build_hdr(buf, FT_BEACON, 2);
     memcpy(&buf[n], s_mac, 6);
     buf[n + 6] = s_cfg.role;
-    buf[n + 7] = s_cfg.relay ? 0x01 : 0x00;
+    size_t ext = 0;
+    uint8_t ef = mac_beacon_ext(&buf[n + BEACON_FIXED_LEN], &ext, rescue);
+    buf[n + 7] = (uint8_t)((s_cfg.relay ? 0x01 : 0x00) | ef);
     size_t name_len = strnlen(s_cfg.name, CFG_NAME_MAX);
-    memcpy(&buf[n + 8], s_cfg.name, name_len);
-    n += BEACON_FIXED_LEN + name_len;
+    memcpy(&buf[n + BEACON_FIXED_LEN + ext], s_cfg.name, name_len);
+    n += BEACON_FIXED_LEN + ext + name_len;
     s_cnt.beacons_tx++;
     xSemaphoreGive(s_lock);
     send_frame(buf, n, 0);
@@ -482,6 +515,10 @@ static void on_pong(const frame_hdr_t *h, const uint8_t *p, size_t plen, neigh_t
 
 static void on_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr_q4)
 {
+    if (s_sim_drop_pct && esp_random() % 100 < s_sim_drop_pct) {
+        s_cnt.rx_sim_dropped++;
+        return;
+    }
     frame_hdr_t h;
     int hl = frame_decode_hdr(data, len, &h);
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -499,7 +536,12 @@ static void on_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr_q4)
     const uint8_t *p = data + hl;
     const size_t plen = len - (size_t)hl;
     if (h.type != FT_BEACON && h.type != FT_PING && h.type != FT_PONG) {
-        s_cnt.rx_unhandled++;
+        if (h.type == FT_POLL || h.type == FT_ACK || h.type == FT_JOIN_REQ || h.type == FT_JOIN_RESP ||
+            (h.flags & FF_ACKREQ)) {
+            mac_on_rx(&h, p, plen, rssi, snr_q4, now_us());
+        } else {
+            s_cnt.rx_unhandled++;
+        }
         xSemaphoreGive(s_lock);
         return;
     }
@@ -516,25 +558,8 @@ static void on_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr_q4)
 
     const int64_t now = now_us();
     neigh_t *n = get_neigh(p, now);
-    n->last_seen_us = now;
-    n->rssi = rssi;
-    n->snr_q4 = snr_q4;
-    if (n->rx_frames == 0) {
-        n->rssi_avg = rssi;
-        n->snr_avg = snr_q4 / 4.0f;
-    } else {
-        n->rssi_avg += EWMA_ALPHA * (rssi - n->rssi_avg);
-        n->snr_avg += EWMA_ALPHA * (snr_q4 / 4.0f - n->snr_avg);
-    }
-    n->rx_frames++;
-    if (n->seq_valid) {
-        uint16_t d = (uint16_t)(h.seq - n->last_seq);
-        if (d >= 2 && d <= SEQ_GAP_MAX) {
-            n->rx_lost += d - 1u;
-        }
-    }
-    n->seq_valid = true;
-    n->last_seq = h.seq;
+    neigh_rx_signal(n, rssi, snr_q4, now);
+    neigh_count_rx(n, h.ctr);
     if (h.type != FT_BEACON) {   // role from the source address until a BEACON tells more
         n->role = h.src == ADDR_SERVER ? ROLE_SERVER : (n->role == ROLE_RELAY ? ROLE_RELAY : ROLE_CLIENT);
     }
@@ -543,12 +568,39 @@ static void on_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr_q4)
     case FT_BEACON:
         if (plen >= BEACON_FIXED_LEN) {
             n->role = p[6];
-            size_t nl = plen - BEACON_FIXED_LEN;
+            // extension (stage 3): flags bit1 = boot id (2), bit2 = profile (11, rescue BEACON)
+            size_t off = BEACON_FIXED_LEN;
+            uint8_t bf = p[7];
+            bool has_boot = (bf & 0x02) && plen >= off + 2;
+            uint16_t boot = has_boot ? get_u16(p + off) : 0;
+            off += has_boot ? 2 : 0;
+            bool has_params = (bf & 0x04) && plen >= off + 11;
+            lora_params_t lp;
+            uint8_t prof = 0;
+            if (has_params) {
+                lora_params_t cur;
+                radio_ctl_get_applied(&cur);
+                lp = cur;
+                prof = p[off];
+                lp.freq_hz = ((uint32_t)p[off + 1] << 24) | ((uint32_t)p[off + 2] << 16) |
+                             ((uint32_t)p[off + 3] << 8) | p[off + 4];
+                lp.sf = p[off + 5];
+                lp.bw = p[off + 6];
+                lp.cr = p[off + 7];
+                lp.preamble = get_u16(p + off + 8);
+                lp.sync_word = p[off + 10];
+                has_params = lora_params_validate(&lp) == NULL && prof < LORA_PROFILE_COUNT;
+                off += 11;
+            }
+            if (n->role == ROLE_SERVER) {
+                mac_on_server_beacon(p, has_boot, boot, has_params, &lp, prof, now);
+            }
+            size_t nl = plen > off ? plen - off : 0;
             if (nl > CFG_NAME_MAX) {
                 nl = CFG_NAME_MAX;
             }
             if (nl) {
-                memcpy(n->name, p + BEACON_FIXED_LEN, nl);
+                memcpy(n->name, p + off, nl);
                 n->name[nl] = '\0';
                 for (size_t i = 0; i < nl; i++) {   // never trust names from the air
                     if (n->name[i] < 0x20 || n->name[i] > 0x7E) {
@@ -620,6 +672,65 @@ static void finish_test(int64_t now, int64_t started_us)
              s_test.rssi_avg, s_test.remote_rssi_avg, s_test.snr_avg, s_test.remote_snr_avg);
 }
 
+// MAC actions that need the radio task: executed without the link lock (the radio task takes
+// the link lock in its receive callback, so waiting for it while holding the lock would deadlock).
+static void run_action(const mac_out_t *mo, int64_t now)
+{
+    bool ok = true;
+    switch (mo->action) {
+    case MAC_ACT_SWITCH: {
+        app_config_t c;
+        config_get(&c);
+        c.lora.freq_hz = mo->params.freq_hz;
+        c.lora.sf = mo->params.sf;
+        c.lora.bw = mo->params.bw;
+        c.lora.cr = mo->params.cr;
+        c.lora.preamble = mo->params.preamble;
+        c.lora.sync_word = mo->params.sync_word;
+        c.lora_profile = mo->profile;
+        ok = config_update(&c) == ESP_OK && radio_ctl_apply(&c) == ESP_OK;
+        memset(&c, 0, sizeof(c));
+        ESP_LOGW(TAG, "profile switched to %s %.3f MHz SF%u%s", lora_profile_name(mo->profile),
+                 mo->params.freq_hz / 1e6, mo->params.sf, ok ? "" : " (FAILED)");
+        break;
+    }
+    case MAC_ACT_TUNE_RESCUE: {
+        lora_params_t cur, rp;
+        radio_ctl_get_applied(&cur);
+        mac_rescue_params(&rp, cur.power_dbm);
+        ok = radio_ctl_tune(&rp) == ESP_OK;
+        ESP_LOGW(TAG, "listening on the rescue channel (%.3f MHz SF%u)", rp.freq_hz / 1e6, rp.sf);
+        break;
+    }
+    case MAC_ACT_TUNE_BACK:
+        ok = radio_ctl_tune(NULL) == ESP_OK;
+        break;
+    case MAC_ACT_RESCUE_BEACON: {
+        lora_params_t cur, rp;
+        radio_ctl_get_applied(&cur);
+        mac_rescue_params(&rp, cur.power_dbm);
+        bool same = cur.freq_hz == rp.freq_hz && cur.sf == rp.sf && cur.bw == rp.bw && cur.cr == rp.cr &&
+                    cur.sync_word == rp.sync_word && cur.preamble == rp.preamble;
+        if (!same) {
+            ok = radio_ctl_tune(&rp) == ESP_OK;
+        }
+        if (ok) {
+            send_beacon(true);
+            ok = radio_ctl_wait_idle(radio_ctl_airtime_us(64) / 1000 + 500);
+        }
+        if (!same) {
+            radio_ctl_tune(NULL);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    mac_action_done(mo->action, ok, now);
+    xSemaphoreGive(s_lock);
+}
+
 static void link_task(void *arg)
 {
     int64_t next_beacon = now_us() + 2000000 + (esp_random() % 3000) * 1000LL;
@@ -663,19 +774,13 @@ static void link_task(void *arg)
                 s_test.sent++;
                 s_test_waiting = true;
             }
-        } else if (s_cfg.role == ROLE_SERVER && s_ping_eff_s && s_cfg.antenna_ok &&
-                   now >= s_quiet_until_us) {
-            // (no keepalive while the peer runs its own PING exchange: it would collide with our PONGs)
-            // Keepalive: one PING per online CLIENT every ping interval.
-            for (int i = 0; i < LINK_NEIGH_MAX && out_len == 0; i++) {
-                neigh_t *n = &s_neigh[i];
-                if (is_online(n, now) && n->role == ROLE_CLIENT && now >= n->next_ping_us) {
-                    n->next_ping_us = now + s_ping_eff_s * 1000000LL;
-                    out_len = build_ping(buf, n, LINK_PING_MIN_FRAME, false, false, now);
-                }
-            }
         }
-        bool beacon_due = s_beacon_eff_s && s_cfg.antenna_ok && now >= next_beacon && !s_test.running;
+        // stage 3: polling / JOIN / transport (the SERVER keepalive PING is replaced by POLL)
+        static mac_out_t mo;
+        mac_tick(now, &mo);
+        // a joined CLIENT is known to the server; while on the rescue channel it never transmits
+        bool client_quiet = s_cfg.role != ROLE_SERVER && (mac_joined() || !mac_tx_allowed_unsolicited());
+        bool beacon_due = s_beacon_eff_s && s_cfg.antenna_ok && now >= next_beacon && !s_test.running && !client_quiet;
         if (beacon_due && now < s_quiet_until_us) {
             beacon_due = false;   // a PING exchange is in progress: try again shortly
             next_beacon = now + 500000;
@@ -690,8 +795,14 @@ static void link_task(void *arg)
         if (out_len) {
             send_frame(buf, out_len, 0);
         }
+        for (int i = 0; i < mo.n; i++) {
+            send_frame(mo.buf[i], mo.len[i], mo.not_before_us);
+        }
+        if (mo.action != MAC_ACT_NONE) {
+            run_action(&mo, now);
+        }
         if (beacon_due) {
-            send_beacon();
+            send_beacon(false);
         }
     }
 }
@@ -706,6 +817,7 @@ void link_start(void)
     s_ctr = 0;
     s_test.rtt_min_ms = s_test.rtt_max_ms = -1;
     load_cfg();
+    mac_init(s_mac, s_cfg.role);
     radio_ctl_set_rx_cb(on_rx);
     xTaskCreatePinnedToCore(link_task, "link", LINK_TASK_STACK, NULL, LINK_TASK_PRIO, NULL, 1);
 }
@@ -800,7 +912,7 @@ esp_err_t link_survey_ping(bool *to_peer)
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_test.running) {
+    if (s_test.running || !mac_tx_allowed_unsolicited()) {
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
@@ -859,4 +971,106 @@ const char *link_state(void)
         return "TX off: antenna not confirmed";
     }
     return any ? "down" : "no peer";
+}
+
+// ---------------------------------------------------------------- internal interface (mac.c)
+
+void link_int_lock(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+}
+
+void link_int_unlock(void)
+{
+    xSemaphoreGive(s_lock);
+}
+
+size_t link_int_hdr(uint8_t *buf, uint8_t type, uint8_t flags, uint8_t dst, uint8_t src, uint16_t seq,
+                    uint8_t frag, uint16_t ack_base, uint16_t ack_bits)
+{
+    frame_hdr_t h = {
+        .flags = flags, .dst = dst, .src = src, .type = type, .seq = seq, .frag = frag,
+        .ctr = s_ctr++, .hop_limit = 0, .hops = 0, .last_hop = src,
+        .ack_base = ack_base, .ack_bitmap = ack_bits,
+    };
+    return frame_encode_hdr(&h, buf);
+}
+
+void link_int_seen(const uint8_t mac[6], uint8_t role, uint32_t ctr, int16_t rssi, int8_t snr_q4, int64_t now)
+{
+    neigh_t *n = get_neigh(mac, now);
+    neigh_rx_signal(n, rssi, snr_q4, now);
+    neigh_count_rx(n, ctr);
+    if (n->role != ROLE_RELAY) {
+        n->role = role;
+    }
+}
+
+void link_int_exchange(const uint8_t mac[6], bool answered, int32_t rtt_ms, bool remote_valid,
+                       int16_t r_rssi, int8_t r_snr_q4)
+{
+    neigh_t *n = find_neigh(mac);
+    if (!n) {
+        return;
+    }
+    if (rtt_ms >= 0 || !answered) {   // the client side does not measure RTT of POLLs
+        n->pings++;
+        loss_push(n, answered);
+    }
+    if (answered && rtt_ms >= 0) {
+        n->pongs++;
+        n->rtt_ms = rtt_ms;
+        n->rtt_min_ms = (n->rtt_min_ms < 0 || rtt_ms < n->rtt_min_ms) ? rtt_ms : n->rtt_min_ms;
+        n->rtt_max_ms = rtt_ms > n->rtt_max_ms ? rtt_ms : n->rtt_max_ms;
+        n->rtt_avg_ms = n->pongs == 1 ? rtt_ms : n->rtt_avg_ms + EWMA_ALPHA * (rtt_ms - n->rtt_avg_ms);
+    }
+    if (remote_valid) {
+        n->remote_valid = true;
+        n->remote_rssi = r_rssi;
+        n->remote_snr_q4 = r_snr_q4;
+    }
+}
+
+bool link_int_busy(int64_t now)
+{
+    return s_test.running || now < s_quiet_until_us;
+}
+
+uint32_t link_int_beacon_s(void)
+{
+    return s_beacon_eff_s;
+}
+
+const char *link_int_name(void)
+{
+    return s_cfg.name;
+}
+
+bool link_int_antenna(void)
+{
+    return s_cfg.antenna_ok;
+}
+
+void link_int_send(const uint8_t *buf, size_t len, int64_t not_before_us)
+{
+    send_frame(buf, len, not_before_us);
+}
+
+esp_err_t link_radio_apply(const app_config_t *cand)
+{
+    lora_params_t cur;
+    radio_ctl_get_applied(&cur);
+    const lora_params_t *n = &cand->lora;
+    bool shared = cur.freq_hz != n->freq_hz || cur.sf != n->sf || cur.bw != n->bw || cur.cr != n->cr ||
+                  cur.preamble != n->preamble || cur.sync_word != n->sync_word;
+    if (cand->role == ROLE_SERVER && shared && mac_profile_propose(n, cand->lora_profile) == ESP_OK) {
+        return ESP_OK;   // applied at the agreed switch time (link task)
+    }
+    return radio_ctl_apply(cand);
+}
+
+void link_sim_drop(uint8_t pct)
+{
+    s_sim_drop_pct = pct > 90 ? 90 : pct;
+    ESP_LOGW(TAG, "TEST: dropping %u %% of received frames", s_sim_drop_pct);
 }
