@@ -34,6 +34,7 @@ Losing the configuration on a remote board means losing the board (network key, 
 | H5 | OTA update to an image that fails the self-check (test build with a forced failure) | `self-check failed, rolling back`, previous slot boots, config still readable (via `blob_prev` / core keys) |
 | H6 | OTA update to an image that crashes during start-up | bootloader returns to the previous slot (image never confirmed) |
 | H7 | Radio / Wi-Fi / web start-up | self-check items all OK in the boot log |
+| H8 | Migration v4 → v5 | `antenna_ok` = no (TX off) until confirmed; ping/beacon intervals 10 / 30 s |
 
 ## Access protection
 
@@ -47,6 +48,23 @@ Losing the configuration on a remote board means losing the board (network key, 
 | A6 | USB only (display disconnected): `role show`, `role set client`, `ap show`, `appass show`, `config show`, `config rollback`, `factory-reset` | each answers `OK …`/`ERROR …`; no password in `config show` or the boot log; `factory-reset` without `confirm` only asks |
 | A7 | Captive portal on Android and Kubuntu: join the AP | sign-in page opens by itself → results in [CAPTIVE.md](CAPTIVE.md) |
 | A8 | Wizard on a fresh device (after factory reset) | wizard shown instead of the pages; after apply + confirm `setup done` |
+
+## Stage 2: LoRa link
+
+Every measurement records its **conditions**: distance, power, obstacles / line of sight, antennas, profile, frame size, firmware version. Results go to [MEASUREMENTS.md](MEASUREMENTS.md) with the same columns.
+
+| # | Check | Distance | Power | Obstacles | Expected |
+|---|-------|----------|-------|-----------|----------|
+| L1 | Antenna gate: fresh config / migration, no confirmation | any | any | — | log `TX DISABLED`, OLED `TX OFF: antenna?`, red banner; `radio show` tx 0 frames; RX still works (`neigh` lists the peer if it transmits) |
+| L2 | Confirm antenna (wizard / LoRa page / `antenna yes`) | bench ~10 cm | 2 dBm | none | BEACONs start; both boards list each other in `neigh` within 30 s; SERVER keepalive PINGs every 10 s, loss 0 % |
+| L3 | `lora test 50 32` and `lora test 20 255`, each profile, from both sides | bench ~10 cm | 2 dBm | none | loss ≤ 1 frame per test (stage-2 contention), RTT ≈ 2 × airtime + 6–15 ms, RSSI ≈ −30…−40 dBm, no CRC errors |
+| L4 | Duty limit 1 %: long RANGE test until the budget is used | bench | 2 dBm | none | `dropped: duty` grows, test reports "not sent (duty limit)", nothing transmitted beyond 36 s/h |
+| L5 | Different sync word on one board | bench | 2 dBm | none | no neighbour; `rx_foreign` stays 0 (the radio filters by sync word) |
+| L6 | Range, line of sight | 100 m, 500 m, 1 km … until loss > 20 % | 10 dBm (EU limit) | line of sight, both antennas vertical, ~1.5 m above ground | per profile: RSSI, SNR, loss, RTT |
+| L7 | Range, real site (home ↔ remote site) | site distance | 10 dBm, then 17 dBm if needed and legal | buildings / trees as on site | per profile: loss < 5 % for the chosen profile |
+| L8 | Web UI: Dashboard link card, Neighbours (favorite on/off), Diagnostics link test | bench | 2 dBm | none | values match `neigh` / `radio show` |
+
+Bench numbers (L3) check the implementation, not the radio range: at 10 cm the link budget is enormous and losses come only from collisions or bugs.
 
 ## Self-check after OTA (rollback)
 

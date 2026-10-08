@@ -111,11 +111,13 @@ Rollback is enabled in the bootloader. A new image is confirmed only after 30 s 
 | `console` | 2 | 3584 | serial console (UART0 RX) |
 | `health` | 2 | 3072 | only on a pending OTA image: self-check after 30 s, then exits |
 | ESP-IDF Wi-Fi / lwIP / esp_timer | system | — | |
-| `radio` *(planned)* | 10 | 4096 | owns SPI + DIO0 IRQ, TX/RX state machine |
-| `link` *(planned)* | 8 | 4096 | priority queues, ARQ, fragmentation, polling, relay |
+| `radio` | 10 (core 1) | 4096 | owns SPI + DIO0 IRQ; continuous RX, TX queue (8), listen before talk, duty-cycle window, antenna gate |
+| `link` | 5 (core 1) | 4096 | stage 2: BEACON, keepalive PING, link test, neighbour table; later ARQ, fragmentation, polling, relay |
 | `mqtt` / `mosquitto` *(planned)* | 4 | 6144 / 5120 | data channel |
 
-SPI is only used by the radio; the driver serialises access with a mutex.
+SPI is only used by the radio task (reconfiguration from the web/console is handed to it and waited for); the driver also serialises access with a mutex. Received frames are passed to the link layer in the radio task context; the link layer only queues replies. Lock order is always link → radio.
+
+Duty-cycle accounting is a sliding one-hour window of 60 one-minute buckets, kept in RAM: a reboot resets it (known limitation).
 
 ## RAM budget
 

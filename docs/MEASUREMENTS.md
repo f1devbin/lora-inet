@@ -16,7 +16,29 @@ Relays on the same frequency multiply airtime per delivered frame by (hops + 1):
 
 ## Results
 
-No radio measurements yet. Stage 1 has no radio link; the first entries come with stage 2 (PING/PONG, RSSI/SNR/RTT/loss).
+### 2026-10-08 — firmware 0.2.0-stage2 (pre-release), bench link test
+
+Conditions: both boards (T3 V1.6.1, stock 433 MHz antennas) on one table, antennas ~10 cm apart, indoor, no obstacles; **2 dBm**, 434.300 MHz, CR 4/5, preamble 8, sync 0x37. `lora test <count> <size>` (each PING answered by a PONG of the same size). Losses marked † are single collisions with the other board's own BEACON / keepalive at the start of a test (stage-2 contention, see PROTOCOL.md), not radio errors.
+
+| Profile | Frame | Count | Answered | RTT avg (min–max) | Airtime PING+PONG (calc.) | RSSI / SNR (we hear) | RSSI / SNR (peer hears us) |
+|---------|-------|-------|----------|-------------------|---------------------------|----------------------|----------------------------|
+| FAST SF7/500 | 32 B | 100 | 100 | 41 ms (41–42) | 35 ms | −32 dBm / 5.3 dB | −32 dBm / 5.1 dB |
+| FAST | 128 B | 50 | 50 | 115 ms (114–151) | 107 ms | −32 / 5.0 | −32 / 5.1 |
+| FAST | 255 B | 50 | 50 | 206 ms (206–206) | 199 ms | −32 / 5.4 | −32 / 5.2 |
+| BALANCED SF8/250 | 32 B | 50 | 49 † | 140 ms (140–141) | 133 ms | −33 / 7.6 | −34 / 7.4 |
+| BALANCED | 255 B | 20 | 20 (19 † in one run) | 715 ms (714–716) | 707 ms | −34 / 7.6 | −34 / 7.6 |
+| RANGE SF10/125 | 32 B | 20 | 20 | 923 ms (923–923) | 905 ms | −34 / 7.3 | −34 / 7.9 |
+| RANGE | 128 B | 5 | 5 | 2480 ms | 2461 ms | −34 / 7.4 | −35 / 7.5 |
+
+Observations:
+
+- RTT − airtime = 6–19 ms: 3 ms deliberate PONG turnaround + queue/SPI/task switching. The firmware path is not the bottleneck.
+- Measured airtime matches the calculation (RTT tracks 2 × airtime within a few ms on all profiles).
+- Ping-pong goodput (both directions, 255 B, FAST): 2 × 255 B per 0.26 s ≈ 15.7 kbit/s of raw frames; stop-and-wait. Application throughput comes with stage 3 (window > 1) and is measured in stage 10.
+- Before the quiet-time fix, RANGE 128 B lost 3 of 5 (own BEACON/keepalive of the responder collided with the long exchange). With the fix: 5/5.
+- The SERVER board had a stored 1 % duty limit: a long RANGE run used up its 36 s/h budget and 14 PINGs were not transmitted. Reported now as "not sent (duty limit)" instead of loss.
+- Idle heap with radio + link tasks: 172 KB (stage 1: 187–201 KB).
+- Unrelated LoRa traffic seen in an earlier run (CRC errors / frames without CRC, other users of 434 MHz) is counted and dropped.
 
 ### 2026-10-07 — firmware 0.1.0-stage1, idle heap
 

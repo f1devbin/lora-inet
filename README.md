@@ -105,6 +105,10 @@ Dangerous changes — role, AP name/password/channel, turning the management AP 
 | `config show` | settings without secrets, pending / last-known-good state |
 | `config confirm`, `config rollback` | confirm a pending change / restore last known good now |
 | `factory-reset confirm` | erase settings |
+| `antenna show\|yes\|no` | confirm the antenna (enables transmitting) |
+| `radio show`, `radio power <2..17>`, `radio profile fast\|balanced\|range` | radio state and counters; power / profile applied at once (both boards!) |
+| `neigh` | neighbour table: RSSI/SNR, RTT, loss |
+| `lora ping`, `lora test [count] [size]` | one PING / link test to the peer (32–255 B frames) |
 
 Passwords are printed only by an explicit `show` command, never in the boot log. Recovery mode over USB: `./venv/bin/python tools/quick_reset.py <port> 3`.
 
@@ -139,9 +143,15 @@ Commands have the highest priority on air and are acknowledged over LoRa. Values
 
 ## Web UI
 
-Pages: Dashboard, Wi-Fi, LoRa, Network, Security, Diagnostics, System (later: MQTT, Neighbours). English and Russian. High-contrast dark theme, large fonts, works on phones. Live status over WebSocket.
+Pages: Dashboard, Wi-Fi, LoRa, Neighbours, Network, Security, Diagnostics, System (later: MQTT). English and Russian. High-contrast dark theme, large fonts, works on phones. Live status over WebSocket.
 
 Screenshots will be added after hardware testing of stage 1.
+
+## Antenna
+
+**Never transmit without an antenna.** Without a load the power amplifier of the SX1278 can be damaged. The firmware does not transmit at all until you confirm that the 433 MHz antenna is connected: checkbox in the first-setup wizard or on the LoRa page, or `antenna yes` over USB. Until then the board only receives, the web UI shows a red banner and the OLED shows `TX OFF: antenna?`. Settings migrated from older firmware start with transmit **off**.
+
+For bench tests with both boards on one table use the minimum power (2 dBm, `radio power 2` over USB): at a few centimetres the receiver is close to saturation. Range and speed are measured separately with the boards apart; see [docs/TESTPLAN.md](docs/TESTPLAN.md#stage-2-lora-link) for the conditions of every measurement.
 
 ## Legal: 433 MHz
 
@@ -164,8 +174,8 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 
 | # | Stage | Status |
 |---|-------|--------|
-| 1 | Hardware, NVS config, role, failsafe AP, web UI, OLED, factory reset | **in progress** |
-| 2 | LoRa link: PING/PONG, RSSI/SNR/RTT/loss, neighbour list | planned |
+| 1 | Hardware, NVS config, role, failsafe AP, web UI, OLED, factory reset, access protection | done |
+| 2 | LoRa link: PING/PONG, RSSI/SNR/RTT/loss, neighbour list, duty-cycle limiter, antenna gate | **done (bench-tested)** |
 | 3 | Reliable transport: priority queues, seq, selective ACK, window, fragmentation | planned |
 | 4 | Encryption (AES-128-GCM, HKDF session keys), JOIN, client allowlist | planned |
 | 5 | Data channel, SERVER side: MQTT client, availability and link metrics, HA discovery | planned |

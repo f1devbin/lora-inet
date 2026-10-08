@@ -1,6 +1,6 @@
 # Over-the-air protocol
 
-Protocol version: **1 (draft)**. Not implemented yet: the link layer arrives in stages 2–4, the data channel in stage 5, relaying in a later stage. The fields for all of them are defined now so the frame format does not change when they land. Any incompatible change bumps the version.
+Protocol version: **1 (draft)**. Implemented: header, `BEACON`, `PING`, `PONG` (stage 2, see [Stage 2 frames](#stage-2-frames)). Still to come: the rest of the link layer in stages 3–4, the data channel in stage 5, relaying in a later stage. The fields for all of them are defined now so the frame format does not change when they land. Any incompatible change bumps the version.
 
 ## PHY
 
@@ -60,12 +60,34 @@ Queues are served strictly by `PRIO`, highest first: a command never waits behin
 | 0x21 | `PONG` | |
 | 0x30 | `PROFILE_PROP` | radio profile change proposal |
 | 0x31 | `PROFILE_ACK` | |
-| 0x40 | `BEACON` | server presence on the RANGE-safe profile; also lets devices list neighbours |
+| 0x40 | `BEACON` | presence of every device (neighbour list); from stage 3 the server also sends it on the RANGE-safe profile |
 | 0x50 | `DIAG` | counters / health |
 | 0x60 | `PUB` | data channel: one or more topic publications |
 | 0x61 | `PUB_ACK` | data channel: delivery result of a command |
 | 0x62 | `TOPIC_REG` | data channel: register topic name ↔ topic id |
 | 0x63 | `TOPIC_REGACK` | |
+
+## Stage 2 frames
+
+Until JOIN exists (stage 4) devices have no slot and frames are **not encrypted** (`ENC` = 0, no tag). The header is the full v1 header: `dst` = 0xFF, `src` = 0x00 for a SERVER and 0xFE (unregistered) for a CLIENT, `seq` and `ctr` count every frame of the sender (`seq` starts at a random value), `frag` = 0, `hop_limit` = `hops` = 0, `last_hop` = `src`, `PRIO` = 2. Device IDs travel in the payload. Once a network key is set (stage 4), unencrypted frames other than `BEACON` will be rejected.
+
+| Frame | Payload (big-endian) |
+|-------|----------------------|
+| `BEACON` | `mac[6]` · `role` (1) · `flags` (1, bit 0 = relay enabled) · `name` (0–16 ASCII) |
+| `PING` | `from[6]` · `to[6]` (zeros = anyone) · `rtt_ms` (2, last RTT the sender measured to `to`, 0xFFFF = none) · `rssi` (2, signed: how the sender hears `to`, 0x7FFF = none) · `snr_q4` (1, signed, 0.25 dB, 0x7F = none) · `loss_pct` (1, 0xFF = none) · padding up to the requested frame size |
+| `PONG` | `from[6]` · `to[6]` · `echo_seq` (2, `seq` of the PING) · `rssi` (2, how the PING was received) · `snr_q4` (1) · padding to the size of the PING |
+
+Rules:
+
+- A device answers a `PING` addressed to it (or to zeros) with a `PONG` of the **same frame size** after 3 ms (TX→RX turnaround of the pinger), so a link test loads both directions equally.
+- RTT is measured from queuing the `PING` to receiving the `PONG`; it includes both airtimes.
+- A `PING` without `PONG` within 2 × airtime + 300 ms counts as lost (window of the last 32 per neighbour).
+- Receiving a `PING` keeps the device quiet (no own `BEACON` or keepalive) for 2 s + 3 × airtime, so a running exchange is not hit by its own frames.
+- `BEACON` every 30 s ±20 % (configurable, 0 = off); a SERVER sends a keepalive `PING` to each online CLIENT every 10 s (configurable). Both stop while the device runs a link test.
+- A neighbour is online if heard within max(15 s, 3 × ping interval, 3 × beacon interval); entries expire after 10 min. Sequence gaps (≤ 200) count as lost frames of that neighbour.
+- Frames with another magic (other LoRa users with the same sync word) or another version are counted and dropped; frames sent without a payload CRC are dropped by the radio layer.
+
+Medium access in stage 2 is listen-before-talk only (wait while a preamble/header is being received, max 1 s). Collisions between one device's `BEACON`/keepalive and the other's test exchange are still possible and show as occasional single losses; the server-polled access of stage 3 removes them.
 
 ## Addressing and registration
 

@@ -52,7 +52,8 @@ How to tell:
 
 - Output is on PA_BOOST. 2–17 dBm normal mode, OCP 100 mA.
 - +20 dBm uses `RegPaDac = 0x87` and OCP 140 mA. The SX1278 datasheet limits this mode to 1 % duty cycle (and VSWR ≤ 3:1); the firmware forces a 1 % duty-cycle limit when it is enabled.
-- Never transmit without an antenna.
+- Never transmit without an antenna. The firmware enforces this: no frame is sent until the antenna is confirmed in the settings (`antenna_ok`, config v5; wizard, LoRa page or `antenna yes`).
+- Bench tests with boards next to each other: 2 dBm. Measured at ~10 cm: RSSI −32 dBm, SNR 5–8 dB, no CRC errors caused by overload (docs/MEASUREMENTS.md).
 
 ## Power consumption *(to be measured)*
 

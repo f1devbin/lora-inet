@@ -4,7 +4,19 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
-### Added
+### Added — stage 2 (LoRa link)
+- SX127x TX/RX: continuous receive with DIO0 interrupt, packet RSSI/SNR (LF port formula), CRC check, listen before talk.
+- Radio task: TX queue, antenna gate, duty-cycle limiter (1-hour sliding window), counters.
+- Link layer: protocol v1 header, BEACON, PING/PONG (same-size answers), keepalive PINGs from the SERVER, neighbour table (RSSI/SNR, RTT, loss, sequence gaps), link test (1–500 PINGs, 32–255 B).
+- Config v5: `antenna_ok` (transmit only after confirmation; migrated configs start with TX off), BEACON and keepalive intervals.
+- Web UI: antenna confirmation (wizard, LoRa page, red banner), link card on the dashboard, LoRa counters and link test on Diagnostics, Neighbours page with favorites. Name, antenna and link intervals are saved without the confirm/rollback step.
+- Console: `antenna`, `radio show|power|profile`, `neigh`, `lora ping`, `lora test`.
+- Host tests: frame header, duty-cycle window.
+
+### Fixed
+- Web UI: enabling +20 dBm no longer overwrites the stored duty-cycle limit (the firmware forces 1 % on its own).
+
+### Added — access protection
 - Access protection: management AP in every role (switching it off is a separate SERVER-only setting); apply-with-rollback for role, AP, radio and wizard changes (confirm within 1–30 min, default 5; `last_known_good` in NVS); summary page before applying.
 - Router credentials are tested before saving (wrong password / network not found are reported, nothing saved).
 - Recovery mode: 3 quick resets → 10 min with a per-board recovery password (OLED, `appass show`, accepted by the web login). 5 resets → factory reset as before.
