@@ -36,3 +36,4 @@ secrets/
 tests/host/test_config_migrate
 tests/host/test_lora_params
 tests/host/test_link
+tests/host/test_transport
