@@ -1,15 +1,22 @@
 #pragma once
-// Over-the-air frame header, protocol v1 (docs/PROTOCOL.md). Pure C (host unit test).
+// Over-the-air frame format, protocol v2 (docs/PROTOCOL.md). Pure C (host unit test).
+//
+// frame = header (16 B) [+ SACK 4 B] + payload [+ AEAD tag 8 B if FF_ENC] + hop tag 4 B
+// The hop tag (truncated CMAC with a key derived from the network key, stage 4) lets a relay
+// check that a frame belongs to our network without decrypting it; zeros until stage 4.
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #define FRAME_MAGIC        0xA
-#define FRAME_VERSION      1
-#define FRAME_HDR_LEN      14
+#define FRAME_VERSION      2
+#define FRAME_HDR_LEN      16
 #define FRAME_SACK_LEN     4
 #define FRAME_MAX_LEN      255
+#define FRAME_HOPTAG_LEN   4
+#define FRAME_AEAD_TAG_LEN 8     // AES-128-CCM, stage 4
+#define FRAME_BODY_MAX     (FRAME_MAX_LEN - FRAME_HOPTAG_LEN)   // header + payload [+ AEAD tag]
 
 // Addresses
 #define ADDR_SERVER        0x00
@@ -41,6 +48,7 @@
 
 typedef struct {
     uint8_t  flags;
+    uint16_t net_id;      // public short id of the network key (0 = no key set)
     uint8_t  dst;
     uint8_t  src;
     uint8_t  type;
@@ -61,7 +69,13 @@ typedef enum {
     FRAME_ERR_VERSION = -3,   // our magic, other protocol version
 } frame_err_t;
 
-// Writes the header (14 or 18 bytes with SACK). Returns the header length.
+// Bytes after the payload: AEAD tag (if FF_ENC) and hop tag.
+static inline size_t frame_trailer_len(uint8_t flags)
+{
+    return FRAME_HOPTAG_LEN + ((flags & FF_ENC) ? FRAME_AEAD_TAG_LEN : 0);
+}
+
+// Writes the header (16 or 20 bytes with SACK). Returns the header length.
 size_t frame_encode_hdr(const frame_hdr_t *h, uint8_t *buf);
 // Parses the header. On success returns the header length (payload starts there), else frame_err_t.
 int    frame_decode_hdr(const uint8_t *buf, size_t len, frame_hdr_t *out);

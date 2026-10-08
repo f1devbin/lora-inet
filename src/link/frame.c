@@ -17,17 +17,18 @@ size_t frame_encode_hdr(const frame_hdr_t *h, uint8_t *buf)
 {
     buf[0] = (uint8_t)((FRAME_MAGIC << 4) | FRAME_VERSION);
     buf[1] = h->flags;
-    buf[2] = h->dst;
-    buf[3] = h->src;
-    buf[4] = h->type;
-    put_u16(&buf[5], h->seq);
-    buf[7] = h->frag;
-    put_u32(&buf[8], h->ctr);
-    buf[12] = (uint8_t)(((h->hop_limit & 0x0F) << 4) | (h->hops & 0x0F));
-    buf[13] = h->last_hop;
+    put_u16(&buf[2], h->net_id);
+    buf[4] = h->dst;
+    buf[5] = h->src;
+    buf[6] = h->type;
+    put_u16(&buf[7], h->seq);
+    buf[9] = h->frag;
+    put_u32(&buf[10], h->ctr);
+    buf[14] = (uint8_t)(((h->hop_limit & 0x0F) << 4) | (h->hops & 0x0F));
+    buf[15] = h->last_hop;
     if (h->flags & FF_SACK) {
-        put_u16(&buf[14], h->ack_base);
-        put_u16(&buf[16], h->ack_bitmap);
+        put_u16(&buf[16], h->ack_base);
+        put_u16(&buf[18], h->ack_bitmap);
         return FRAME_HDR_LEN + FRAME_SACK_LEN;
     }
     return FRAME_HDR_LEN;
@@ -48,23 +49,24 @@ int frame_decode_hdr(const uint8_t *buf, size_t len, frame_hdr_t *out)
         return FRAME_ERR_SHORT;
     }
     out->flags = buf[1];
-    out->dst = buf[2];
-    out->src = buf[3];
-    out->type = buf[4];
-    out->seq = get_u16(&buf[5]);
-    out->frag = buf[7];
-    out->ctr = get_u32(&buf[8]);
-    out->hop_limit = buf[12] >> 4;
-    out->hops = buf[12] & 0x0F;
-    out->last_hop = buf[13];
+    out->net_id = get_u16(&buf[2]);
+    out->dst = buf[4];
+    out->src = buf[5];
+    out->type = buf[6];
+    out->seq = get_u16(&buf[7]);
+    out->frag = buf[9];
+    out->ctr = get_u32(&buf[10]);
+    out->hop_limit = buf[14] >> 4;
+    out->hops = buf[14] & 0x0F;
+    out->last_hop = buf[15];
     out->ack_base = 0;
     out->ack_bitmap = 0;
     if (out->flags & FF_SACK) {
         if (len < FRAME_HDR_LEN + FRAME_SACK_LEN) {
             return FRAME_ERR_SHORT;
         }
-        out->ack_base = get_u16(&buf[14]);
-        out->ack_bitmap = get_u16(&buf[16]);
+        out->ack_base = get_u16(&buf[16]);
+        out->ack_bitmap = get_u16(&buf[18]);
         return FRAME_HDR_LEN + FRAME_SACK_LEN;
     }
     return FRAME_HDR_LEN;

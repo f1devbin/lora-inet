@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "crypto/hash.h"
 #include "link/frame.h"
 #include "link/link_int.h"
 #include "link/mac.h"
@@ -95,6 +96,7 @@ typedef struct {
     bool     antenna_ok;
     uint8_t  ping_s;
     uint8_t  beacon_s;
+    uint16_t net_id;
 } cfg_cache_t;
 
 static SemaphoreHandle_t s_lock;
@@ -152,7 +154,7 @@ static uint32_t capped_interval_s(uint32_t cfg_s, uint32_t airtime_us, uint32_t 
 
 static void update_intervals(void)
 {
-    size_t beacon_len = FRAME_HDR_LEN + BEACON_FIXED_LEN + strnlen(s_cfg.name, CFG_NAME_MAX);
+    size_t beacon_len = FRAME_HDR_LEN + BEACON_FIXED_LEN + strnlen(s_cfg.name, CFG_NAME_MAX) + FRAME_HOPTAG_LEN;
     uint32_t b = capped_interval_s(s_cfg.beacon_s, radio_ctl_airtime_us((uint8_t)beacon_len), BEACON_AIR_PCT);
     uint32_t k = (mac_idle_max_ms() + 999) / 1000;   // stage 3: max idle POLL interval
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -165,10 +167,28 @@ static void update_intervals(void)
     xSemaphoreGive(s_lock);
 }
 
+// Public 16-bit id of the network key: a cheap "our network?" filter before the hop tag
+// check. Not secret (an HMAC output does not reveal the key). 0 while no key is set.
+static uint16_t net_id_of(const app_config_t *c)
+{
+    if (!c->net_key_set) {
+        return 0;
+    }
+    static const char label[] = "lora-inet net-id v2";
+    uint8_t d[CRYPTO_SHA256_LEN];
+    uint16_t id = 0;
+    if (crypto_hmac_sha256(c->net_key, sizeof(c->net_key), (const uint8_t *)label, sizeof(label) - 1, d) == ESP_OK) {
+        id = (uint16_t)((d[0] << 8) | d[1]);
+    }
+    memset(d, 0, sizeof(d));
+    return id;
+}
+
 static void load_cfg(void)
 {
     app_config_t c;
     config_get(&c);
+    uint16_t nid = net_id_of(&c);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cfg.role = c.role;
     s_cfg.slot = c.slot;
@@ -177,6 +197,7 @@ static void load_cfg(void)
     s_cfg.antenna_ok = c.antenna_ok;
     s_cfg.ping_s = c.ping_interval_s;
     s_cfg.beacon_s = c.beacon_interval_s;
+    s_cfg.net_id = nid;
     xSemaphoreGive(s_lock);
     memset(&c, 0, sizeof(c));
 }
@@ -197,6 +218,7 @@ static size_t build_hdr(uint8_t *buf, uint8_t type, uint8_t prio)
         .dst = ADDR_BCAST,
         .src = own_addr(),
         .type = type,
+        .net_id = s_cfg.net_id,
         .seq = s_seq++,
         .frag = 0x00,
         .ctr = s_ctr++,
@@ -338,7 +360,14 @@ static neigh_t *peer_locked(int64_t now)
 
 static void send_frame(const uint8_t *buf, size_t len, int64_t not_before)
 {
-    esp_err_t err = radio_ctl_send(buf, (uint8_t)len, not_before);
+    if (len > FRAME_BODY_MAX) {
+        ESP_LOGW(TAG, "frame too long (%u B)", (unsigned)len);
+        return;
+    }
+    uint8_t f[FRAME_MAX_LEN];
+    memcpy(f, buf, len);
+    memset(f + len, 0, FRAME_HOPTAG_LEN);   // hop tag: computed from the network key in stage 4
+    esp_err_t err = radio_ctl_send(f, (uint8_t)(len + FRAME_HOPTAG_LEN), not_before);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(TAG, "send failed: %s", esp_err_to_name(err));
     }
@@ -381,7 +410,8 @@ static size_t build_ping(uint8_t *buf, neigh_t *n, uint16_t frame_len, bool test
     p[16] = n->rx_frames ? (uint8_t)n->snr_q4 : I8_NONE;
     int lp = loss_pct(n);
     p[17] = lp < 0 ? U8_NONE : (uint8_t)lp;
-    for (size_t i = h + PING_FIELDS_LEN; i < frame_len; i++) {
+    size_t body = frame_len - FRAME_HOPTAG_LEN;   // on-air size includes the hop tag
+    for (size_t i = h + PING_FIELDS_LEN; i < body; i++) {
         buf[i] = (uint8_t)i;   // deterministic padding
     }
 
@@ -408,7 +438,7 @@ static size_t build_ping(uint8_t *buf, neigh_t *n, uint16_t frame_len, bool test
     memcpy(s_out[slot].mac, n->mac, 6);
     n->pings++;
     s_cnt.pings_tx++;
-    return frame_len;
+    return body;
 }
 
 // ---------------------------------------------------------------- receive (radio task context)
@@ -450,11 +480,12 @@ static void on_ping(const frame_hdr_t *h, const uint8_t *p, size_t plen, size_t 
     put_u16(q + 14, (uint16_t)rssi);
     q[16] = (uint8_t)snr_q4;
     size_t len = hl + PONG_FIELDS_LEN;
-    if (frame_len > len) {   // same size as the PING: both directions carry the test load
-        for (size_t i = len; i < frame_len; i++) {
+    size_t body = frame_len > FRAME_HOPTAG_LEN ? frame_len - FRAME_HOPTAG_LEN : 0;
+    if (body > len) {   // same size as the PING: both directions carry the test load
+        for (size_t i = len; i < body; i++) {
             buf[i] = (uint8_t)i;
         }
-        len = frame_len;
+        len = body;
     }
     s_cnt.pongs_tx++;
     // radio_ctl_send only queues the frame (lock order link -> radio is kept everywhere).
@@ -533,8 +564,19 @@ static void on_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr_q4)
         xSemaphoreGive(s_lock);
         return;
     }
+    const size_t tl = frame_trailer_len(h.flags);
+    if ((size_t)len < (size_t)hl + tl) {
+        s_cnt.rx_short++;
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    if (h.net_id != s_cfg.net_id) {
+        s_cnt.rx_other_net++;   // our protocol, another network (or a key mismatch)
+        xSemaphoreGive(s_lock);
+        return;
+    }
     const uint8_t *p = data + hl;
-    const size_t plen = len - (size_t)hl;
+    const size_t plen = len - (size_t)hl - tl;
     if (h.type != FT_BEACON && h.type != FT_PING && h.type != FT_PONG) {
         if (h.type == FT_POLL || h.type == FT_ACK || h.type == FT_JOIN_REQ || h.type == FT_JOIN_RESP ||
             (h.flags & FF_ACKREQ)) {
@@ -989,7 +1031,7 @@ size_t link_int_hdr(uint8_t *buf, uint8_t type, uint8_t flags, uint8_t dst, uint
                     uint8_t frag, uint16_t ack_base, uint16_t ack_bits)
 {
     frame_hdr_t h = {
-        .flags = flags, .dst = dst, .src = src, .type = type, .seq = seq, .frag = frag,
+        .flags = flags, .net_id = s_cfg.net_id, .dst = dst, .src = src, .type = type, .seq = seq, .frag = frag,
         .ctr = s_ctr++, .hop_limit = 0, .hops = 0, .last_hop = src,
         .ack_base = ack_base, .ack_bitmap = ack_bits,
     };

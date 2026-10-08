@@ -22,21 +22,26 @@ static void test_frame_roundtrip(void)
     printf("frame header roundtrip\n");
     frame_hdr_t in = {
         .flags = FF_ACKREQ | (3 << FF_PRIO_SHIFT) | FF_RELAY_OK, .dst = 7, .src = ADDR_SERVER,
-        .type = FT_PING, .seq = 0xBEEF, .frag = 0x21, .ctr = 0x01020304,
+        .net_id = 0x5A3C, .type = FT_PING, .seq = 0xBEEF, .frag = 0x21, .ctr = 0x01020304,
         .hop_limit = 2, .hops = 1, .last_hop = 9,
     };
     uint8_t buf[32];
     size_t n = frame_encode_hdr(&in, buf);
     CHECK(n == FRAME_HDR_LEN);
-    CHECK(buf[0] == 0xA1);                       // magic 0xA, version 1
-    CHECK(buf[5] == 0xBE && buf[6] == 0xEF);     // big-endian seq
-    CHECK(buf[8] == 0x01 && buf[11] == 0x04);    // big-endian ctr
-    CHECK(buf[12] == 0x21);                      // hop_limit 2, hops 1
+    CHECK(buf[0] == 0xA2);                       // magic 0xA, version 2
+    CHECK(buf[2] == 0x5A && buf[3] == 0x3C);     // big-endian net id
+    CHECK(buf[7] == 0xBE && buf[8] == 0xEF);     // big-endian seq
+    CHECK(buf[10] == 0x01 && buf[13] == 0x04);   // big-endian ctr
+    CHECK(buf[14] == 0x21);                      // hop_limit 2, hops 1
     frame_hdr_t out;
     CHECK(frame_decode_hdr(buf, n, &out) == FRAME_HDR_LEN);
     CHECK(out.flags == in.flags && out.dst == 7 && out.src == ADDR_SERVER && out.type == FT_PING);
     CHECK(out.seq == 0xBEEF && out.frag == 0x21 && out.ctr == 0x01020304);
-    CHECK(out.hop_limit == 2 && out.hops == 1 && out.last_hop == 9);
+    CHECK(out.hop_limit == 2 && out.hops == 1 && out.last_hop == 9 && out.net_id == 0x5A3C);
+    CHECK(frame_trailer_len(0) == FRAME_HOPTAG_LEN);
+    CHECK(frame_trailer_len(FF_ENC) == FRAME_HOPTAG_LEN + FRAME_AEAD_TAG_LEN);
+    // largest data frame: header + SACK + payload + AEAD tag + hop tag fills 255 B
+    CHECK(FRAME_HDR_LEN + FRAME_SACK_LEN + 223 + FRAME_AEAD_TAG_LEN + FRAME_HOPTAG_LEN == FRAME_MAX_LEN);
     CHECK(frame_prio(&out) == 3);
 }
 
@@ -60,9 +65,9 @@ static void test_frame_errors(void)
     frame_hdr_t out;
     buf[0] = 0x3C;                                // Meshtastic-like / random data
     CHECK(frame_decode_hdr(buf, sizeof(buf), &out) == FRAME_ERR_MAGIC);
-    buf[0] = 0xA2;                                // our magic, version 2
+    buf[0] = 0xA1;                                // our magic, version 1 (old firmware)
     CHECK(frame_decode_hdr(buf, sizeof(buf), &out) == FRAME_ERR_VERSION);
-    buf[0] = 0xA1;
+    buf[0] = 0xA2;
     CHECK(frame_decode_hdr(buf, FRAME_HDR_LEN - 1, &out) == FRAME_ERR_SHORT);
     CHECK(frame_decode_hdr(buf, 0, &out) == FRAME_ERR_SHORT);
 }

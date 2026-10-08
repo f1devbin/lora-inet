@@ -191,7 +191,7 @@ static uint32_t get_u32(const uint8_t *p)
 
 static uint32_t air_ms(uint8_t len)
 {
-    return (radio_ctl_airtime_us(len) + 999) / 1000;
+    return (radio_ctl_airtime_us((uint8_t)(len + FRAME_HOPTAG_LEN)) + 999) / 1000;   // + hop tag
 }
 
 uint32_t mac_idle_max_ms(void)
@@ -248,7 +248,7 @@ static bool frame_continues(const arq_slot_t *a)
 
 static uint32_t grant_ms(void)
 {
-    uint32_t g = MAC_TURN_FRAMES * air_ms(FRAME_MAX_LEN);
+    uint32_t g = MAC_TURN_FRAMES * air_ms(FRAME_BODY_MAX);
     return g > TURN_MAX_MS ? TURN_MAX_MS : g;
 }
 

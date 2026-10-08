@@ -11,7 +11,7 @@
 
 #define LINK_NEIGH_MAX        8
 #define LINK_TEST_MAX_COUNT   500
-#define LINK_PING_MIN_FRAME   32     // header 14 + PING fields 18
+#define LINK_PING_MIN_FRAME   38     // header 16 + PING fields 18 + hop tag 4
 #define LINK_PING_MAX_FRAME   255
 
 typedef struct {
@@ -67,6 +67,7 @@ typedef struct {
 
 typedef struct {
     uint32_t rx_foreign;        // not our magic (other LoRa users)
+    uint32_t rx_other_net;      // our protocol, another network id
     uint32_t rx_version;        // our magic, other protocol version
     uint32_t rx_short;          // malformed
     uint32_t rx_own;            // own frames heard back (should stay 0)

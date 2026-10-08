@@ -17,7 +17,7 @@
 
 #define ARQ_WIN          8
 #define ARQ_SACK_BITS    16
-#define ARQ_FRAME_MAX    225   // payload per frame: 255 - 14 header - 4 SACK - 12 tag (stage 4)
+#define ARQ_FRAME_MAX    223   // payload per frame: 255 - 16 header - 4 SACK - 8 AEAD tag - 4 hop tag
 
 typedef struct {
     bool     used;

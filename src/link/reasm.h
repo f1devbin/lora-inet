@@ -1,7 +1,7 @@
 #pragma once
 // Fragmentation and reassembly of link packets (pure C, host unit test).
 //
-// A packet larger than one frame payload (ARQ_FRAME_MAX = 225 B) is split into up to 16
+// A packet larger than one frame payload (ARQ_FRAME_MAX = 223 B) is split into up to 16
 // fragments with consecutive seq numbers; header field frag = index << 4 | (count - 1).
 // All fragments but the last carry exactly ARQ_FRAME_MAX bytes, so the receiver knows each
 // offset. Packet id = seq of fragment 0 = seq - index. Fragments may arrive in any order.
@@ -13,7 +13,7 @@
 #include "link/arq.h"
 
 #define REASM_MAX_FRAGS    16
-#define REASM_MAX_PACKET   (REASM_MAX_FRAGS * ARQ_FRAME_MAX)   // 3600 B
+#define REASM_MAX_PACKET   (REASM_MAX_FRAGS * ARQ_FRAME_MAX)   // 3568 B
 #define REASM_SLOTS        6   // per peer: an 8-frame window can span parts of up to 5 packets
 
 typedef struct {

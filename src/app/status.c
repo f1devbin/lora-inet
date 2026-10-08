@@ -312,6 +312,7 @@ cJSON *status_to_json(const dev_status_t *st)
     link_get_counters(&lc);
     cJSON *c = cJSON_AddObjectToObject(k, "counters");
     cJSON_AddNumberToObject(c, "rx_foreign", lc.rx_foreign);
+    cJSON_AddNumberToObject(c, "rx_other_net", lc.rx_other_net);
     cJSON_AddNumberToObject(c, "rx_version", lc.rx_version);
     cJSON_AddNumberToObject(c, "rx_short", lc.rx_short);
     cJSON_AddNumberToObject(c, "rx_own", lc.rx_own);

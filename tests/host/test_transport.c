@@ -118,8 +118,8 @@ static void test_tx_window(void)
 static void test_reasm(void)
 {
     printf("fragmentation / reassembly\n");
-    CHECK(reasm_frag_count(1) == 1 && reasm_frag_count(225) == 1 && reasm_frag_count(226) == 2);
-    CHECK(reasm_frag_count(3600) == 16 && reasm_frag_count(3601) == 0);
+    CHECK(reasm_frag_count(1) == 1 && reasm_frag_count(ARQ_FRAME_MAX) == 1 && reasm_frag_count(ARQ_FRAME_MAX + 1) == 2);
+    CHECK(reasm_frag_count(REASM_MAX_PACKET) == 16 && reasm_frag_count(REASM_MAX_PACKET + 1) == 0);
     reasm_t r;
     reasm_init(&r);
     uint8_t pkt[1500];
