@@ -77,6 +77,10 @@ int      arq_apply_sack(arq_t *a, uint16_t ack_base, uint16_t ack_bits);
 // Peer's turn started: everything sent before and still unacknowledged goes again;
 // frames over their retry or age limit are given up. Returns the number given up.
 int      arq_turn_start(arq_t *a, int64_t now_us);
+// The whole turn got no answer (peer missed the POLL or its reply was lost): everything
+// in flight goes again, but the transmission does not count as a try because it carried
+// no information. Frames are still bounded by their age limit. Returns the number given up.
+int      arq_turn_lost(arq_t *a, int64_t now_us);
 // Gives up frames past their age limit (also between turns). Returns the number given up.
 int      arq_expire(arq_t *a, int64_t now_us);
 bool     arq_pending(const arq_t *a);           // any frame still waiting for (re)transmission

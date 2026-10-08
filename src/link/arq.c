@@ -160,6 +160,26 @@ int arq_turn_start(arq_t *a, int64_t now_us)
     return n;
 }
 
+int arq_turn_lost(arq_t *a, int64_t now_us)
+{
+    int n = 0;
+    for (int i = 0; i < ARQ_WIN; i++) {
+        arq_slot_t *s = &a->win[i];
+        if (!s->used || s->tries == 0 || s->last_tx_us > now_us) {
+            continue;
+        }
+        if (s->expire_us && now_us >= s->expire_us) {
+            n += give_up(a, s);
+            continue;
+        }
+        if (!s->need_tx && s->tries > 1) {
+            s->tries--;   // refunded: the next transmission repeats this one
+        }
+        s->need_tx = true;
+    }
+    return n;
+}
+
 int arq_expire(arq_t *a, int64_t now_us)
 {
     int n = 0;

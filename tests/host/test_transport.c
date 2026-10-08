@@ -95,6 +95,16 @@ static void test_tx_window(void)
     }
     CHECK(arq_turn_start(&a, 9000) == 4);
     CHECK(arq_free_slots(&a) == ARQ_WIN && a.tx_given_up == 4);
+    // lost turns do not consume tries; the age limit still applies
+    CHECK(arq_push(&a, 0x70, 0, false, 0, d, 4, 2, 100000) != NULL);
+    for (int t = 0; t < 10; t++) {
+        CHECK(arq_turn_lost(&a, 10000 + t * 1000) == 0);
+        s = arq_next_tx(&a);
+        CHECK(s != NULL);
+        arq_mark_sent(&a, s, 10500 + t * 1000);
+    }
+    CHECK(arq_turn_lost(&a, 100000) == 1);
+    CHECK(arq_free_slots(&a) == ARQ_WIN);
     // age limit
     CHECK(arq_push(&a, 0x70, 0, false, 0, d, 4, 10, 5000) != NULL);
     CHECK(arq_expire(&a, 6000) == 1);
@@ -197,7 +207,7 @@ static void sim(int loss_pct, int frames)
             arq_apply_sack(&rx->arq, base, bits);
             arq_turn_start(&rx->arq, now);
         } else if (sent && !sack_arrived) {
-            arq_turn_start(&rx->arq, now);   // the whole turn was lost: peer times out and retries
+            arq_turn_lost(&rx->arq, now);    // the whole turn was lost: peer times out and retries
         }
     }
     CHECK(a.delivered == (uint32_t)frames && b.delivered == (uint32_t)frames);
