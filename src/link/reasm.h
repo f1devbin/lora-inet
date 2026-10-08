@@ -14,7 +14,7 @@
 
 #define REASM_MAX_FRAGS    16
 #define REASM_MAX_PACKET   (REASM_MAX_FRAGS * ARQ_FRAME_MAX)   // 3600 B
-#define REASM_SLOTS        2                                  // per peer
+#define REASM_SLOTS        6   // per peer: an 8-frame window can span parts of up to 5 packets
 
 typedef struct {
     bool     used;
