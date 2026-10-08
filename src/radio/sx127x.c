@@ -130,7 +130,7 @@ esp_err_t sx127x_init(void)
         .quadhd_io_num = -1,
         .max_transfer_sz = 260,
     };
-    esp_err_t err = spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH_AUTO);
+    esp_err_t err = spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH1);   // ESP32 classic: 2 SPI DMA channels, SD card uses CH2
     if (err != ESP_OK) {
         return err;
     }

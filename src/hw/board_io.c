@@ -5,6 +5,7 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "hw/board.h"
 
 static const char *TAG = "board_io";
@@ -73,4 +74,62 @@ uint32_t board_battery_mv(void)
         }
     }
     return n ? (uint32_t)(sum / n) * BAT_DIVIDER : 0;
+}
+
+uint8_t board_battery_pct(uint32_t mv)
+{
+    // Rough resting curve of a 1-cell Li-ion (load ~100 mA lowers it slightly).
+    static const struct { uint16_t mv; uint8_t pct; } curve[] = {
+        { 4200, 100 }, { 4100, 90 }, { 4000, 80 }, { 3900, 65 }, { 3800, 50 },
+        { 3700, 35 }, { 3600, 20 }, { 3500, 10 }, { 3400, 5 }, { 3300, 0 },
+    };
+    if (mv < 2500 || mv > 4300) {
+        return 255;
+    }
+    if (mv >= curve[0].mv) {
+        return 100;
+    }
+    for (size_t i = 1; i < sizeof(curve) / sizeof(curve[0]); i++) {
+        if (mv >= curve[i].mv) {
+            uint32_t span = curve[i - 1].mv - curve[i].mv;
+            return (uint8_t)(curve[i].pct + (mv - curve[i].mv) * (curve[i - 1].pct - curve[i].pct) / span);
+        }
+    }
+    return 0;
+}
+
+static esp_timer_handle_t s_flash_timer;
+static volatile uint8_t   s_flash_steps;   // remaining on/off half periods
+
+static void flash_cb(void *arg)
+{
+    if (s_flash_steps == 0) {
+        gpio_set_level(PIN_LED, 0);
+        esp_timer_stop(s_flash_timer);
+        return;
+    }
+    s_flash_steps--;
+    gpio_set_level(PIN_LED, (s_flash_steps & 1) ? 1 : 0);
+}
+
+void board_led_flash(uint8_t n)
+{
+    if (n == 0 || n > 5) {
+        return;
+    }
+    if (!s_flash_timer) {
+        const esp_timer_create_args_t a = { .callback = flash_cb, .name = "ledflash" };
+        if (esp_timer_create(&a, &s_flash_timer) != ESP_OK) {
+            return;
+        }
+    }
+    esp_timer_stop(s_flash_timer);
+    s_flash_steps = (uint8_t)(2 * n);
+    gpio_set_level(PIN_LED, 0);
+    esp_timer_start_periodic(s_flash_timer, 150 * 1000);
+}
+
+bool board_led_busy(void)
+{
+    return s_flash_steps != 0;
 }

@@ -91,12 +91,94 @@ void oled_clear(void)
     memset(s_fb, 0, sizeof(s_fb));
 }
 
-static void put_char(uint8_t row, uint16_t x, char c, uint8_t scale)
+// Extra glyphs (CP437 positions): 0x18 arrow up, 0x19 arrow down.
+static const uint8_t s_arrow_up[6]   = { 0x08, 0x04, 0x7E, 0x04, 0x08, 0x00 };
+static const uint8_t s_arrow_down[6] = { 0x10, 0x20, 0x7E, 0x20, 0x10, 0x00 };
+
+static const uint8_t *glyph(char c)
 {
+    if (c == OLED_GLYPH_UP) {
+        return s_arrow_up;
+    }
+    if (c == OLED_GLYPH_DOWN) {
+        return s_arrow_down;
+    }
     if (c < OLED_FONT_FIRST || c > OLED_FONT_LAST) {
         c = '?';
     }
-    const uint8_t *g = oled_font6x8[c - OLED_FONT_FIRST];
+    return oled_font6x8[c - OLED_FONT_FIRST];
+}
+
+static void set_px(int x, int y, bool on)
+{
+    if (x < 0 || x >= OLED_W || y < 0 || y >= OLED_H) {
+        return;
+    }
+    uint8_t m = (uint8_t)(1u << (y & 7));
+    if (on) {
+        s_fb[y >> 3][x] |= m;
+    } else {
+        s_fb[y >> 3][x] &= (uint8_t)~m;
+    }
+}
+
+void oled_fill_rect(int x, int y, int w, int h, bool on)
+{
+    for (int yy = y; yy < y + h; yy++) {
+        for (int xx = x; xx < x + w; xx++) {
+            set_px(xx, yy, on);
+        }
+    }
+}
+
+void oled_rect(int x, int y, int w, int h)
+{
+    oled_fill_rect(x, y, w, 1, true);
+    oled_fill_rect(x, y + h - 1, w, 1, true);
+    oled_fill_rect(x, y, 1, h, true);
+    oled_fill_rect(x + w - 1, y, 1, h, true);
+}
+
+// Any scale 1..4, any pixel position. Returns the x after the glyph (tight: 5 columns + 1 gap).
+static int put_big(int x, int y, char c, uint8_t scale)
+{
+    const uint8_t *g = glyph(c);
+    for (int i = 0; i < 5; i++) {
+        for (int b = 0; b < 8; b++) {
+            if (g[i] & (1u << b)) {
+                oled_fill_rect(x + i * scale, y + b * scale, scale, scale, true);
+            }
+        }
+    }
+    return x + 5 * scale + (scale > 1 ? scale / 2 + 1 : 1);
+}
+
+int oled_big_width(const char *s, uint8_t scale)
+{
+    int w = 0;
+    for (; *s; s++) {
+        w += 5 * scale + (scale > 1 ? scale / 2 + 1 : 1);
+    }
+    return w;
+}
+
+int oled_big(int x, int y, const char *s, uint8_t scale)
+{
+    if (scale < 1) {
+        scale = 1;
+    }
+    if (scale > 4) {
+        scale = 4;
+    }
+    for (; *s && x < OLED_W; s++) {
+        x = put_big(x, y, *s, scale);
+    }
+    return x;
+}
+
+static void put_char(uint8_t row, uint16_t x, char c, uint8_t scale)
+{
+    const uint8_t *g = glyph(c);
     for (int i = 0; i < OLED_FONT_W; i++) {
         if (scale == 1) {
             if (x + i < OLED_W) {
