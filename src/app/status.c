@@ -266,6 +266,9 @@ cJSON *status_to_json(const dev_status_t *st)
     cJSON_AddNumberToObject(m, "switch_in_ms", ms.switch_in_ms);
     cJSON_AddNumberToObject(m, "joins", ms.joins);
     cJSON_AddNumberToObject(m, "rescue_beacons", ms.rescue_beacons);
+    cJSON_AddNumberToObject(m, "duty_waits", ms.duty_waits);
+    cJSON_AddNumberToObject(m, "join_dups", ms.join_dups);
+    cJSON_AddNumberToObject(m, "early_misses", ms.early_misses);
     cJSON *sa = cJSON_AddArrayToObject(m, "sessions");
     for (int i = 0; i < ms.n; i++) {
         const mac_session_info_t *x = &ms.s[i];
@@ -278,6 +281,8 @@ cJSON *status_to_json(const dev_status_t *st)
         cJSON_AddNumberToObject(o, "turns", x->turns);
         cJSON_AddNumberToObject(o, "missed", x->missed_total);
         cJSON_AddNumberToObject(o, "stale", x->stale_rx);
+        cJSON_AddNumberToObject(o, "probes", x->probes);
+        cJSON_AddNumberToObject(o, "duty_held", x->duty_held);
         cJSON_AddNumberToObject(o, "idle_ms", x->idle_ms);
         cJSON_AddNumberToObject(o, "queued", x->queued);
         cJSON_AddNumberToObject(o, "tx_new", x->tx_new);

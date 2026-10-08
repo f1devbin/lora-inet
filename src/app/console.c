@@ -239,6 +239,37 @@ static void cmd_radio_power(const char *arg)
     }
 }
 
+// Duty-cycle limit (own transmissions). +20 dBm forces 1 % regardless of this setting.
+static void cmd_radio_duty(const char *arg)
+{
+    uint8_t d;
+    if (strcmp(arg, "off") == 0) {
+        d = DUTY_LIMIT_OFF;
+    } else if (strcmp(arg, "10") == 0) {
+        d = DUTY_LIMIT_10;
+    } else if (strcmp(arg, "1") == 0) {
+        d = DUTY_LIMIT_1;
+    } else {
+        printf("\nERROR use: radio duty off|10|1\n");
+        return;
+    }
+    app_config_t c;
+    config_get(&c);
+    c.duty_limit = d;
+    bool hp = c.lora.high_power;
+    esp_err_t err = config_update(&c);
+    if (err == ESP_OK) {
+        err = radio_ctl_apply(&c);
+    }
+    memset(&c, 0, sizeof(c));
+    if (err == ESP_OK) {
+        printf("\nOK duty-cycle limit %s%s\n", arg[0] == 'o' ? "off" : arg[0] == '1' && arg[1] ? "10 %" : "1 %",
+               hp ? " (high power on: 1 % is enforced)" : "");
+    } else {
+        printf("\nERROR %s\n", esp_err_to_name(err));
+    }
+}
+
 // Preset profile, USB only (bench tests). Both boards must be switched: no negotiation before stage 3.
 static void cmd_radio_profile(const char *arg)
 {
@@ -397,9 +428,10 @@ static void cmd_link_show(void)
 {
     static mac_status_t m;
     mac_get_status(&m);
-    printf("\nOK link %s, state %s%s, boot %04X, idle POLL up to %lu ms, joins %lu, rescue BEACONs %lu",
-           link_state(), m.state, "", m.boot_id, (unsigned long)m.idle_max_ms, (unsigned long)m.joins,
-           (unsigned long)m.rescue_beacons);
+    printf("\nOK link %s, state %s%s, boot %04X, idle POLL up to %lu ms, joins %lu (repeated %lu), rescue BEACONs %lu, duty waits %lu, early misses %lu",
+           link_state(), m.state, "", m.boot_id, (unsigned long)m.idle_max_ms, (unsigned long)m.joins, (unsigned long)m.join_dups,
+           (unsigned long)m.rescue_beacons, (unsigned long)m.duty_waits,
+           (unsigned long)m.early_misses);
     if (m.role != ROLE_SERVER && m.slot) {
         printf(", own slot %u", m.slot);
     }
@@ -409,10 +441,10 @@ static void cmd_link_show(void)
     printf("\n");
     for (int i = 0; i < m.n; i++) {
         const mac_session_info_t *s = &m.s[i];
-        printf("   slot %u %02X%02X%02X%02X%02X%02X %s turns %lu missed %lu stale %lu idle %lu ms queued %lu | tx new %lu retx %lu "
+        printf("   slot %u %02X%02X%02X%02X%02X%02X %s turns %lu missed %lu stale %lu probes %lu held %lu idle %lu ms queued %lu | tx new %lu retx %lu "
                "gave up %lu | rx %lu dup %lu skip %lu | reasm %lu timeout %lu evicted %lu | test rx %lu B\n",
                s->slot, s->mac[0], s->mac[1], s->mac[2], s->mac[3], s->mac[4], s->mac[5],
-               s->online ? "online" : "OFFLINE", (unsigned long)s->turns, (unsigned long)s->missed_total, (unsigned long)s->stale_rx,
+               s->online ? "online" : "OFFLINE", (unsigned long)s->turns, (unsigned long)s->missed_total, (unsigned long)s->stale_rx, (unsigned long)s->probes, (unsigned long)s->duty_held,
                (unsigned long)s->idle_ms, (unsigned long)s->queued, (unsigned long)s->tx_new,
                (unsigned long)s->tx_retx, (unsigned long)s->tx_given_up, (unsigned long)s->rx_delivered,
                (unsigned long)s->rx_dup, (unsigned long)s->rx_skipped, (unsigned long)s->reasm_done,
@@ -463,7 +495,7 @@ static void handle(char *line)
         printf("\nOK commands: id | role show | role set <server|client> | ap show | appass show | "
                "appass set <new> | pass show | pass set <new> | config show | config confirm | "
                "config rollback | factory-reset confirm | reboot | antenna show|yes|no | radio show | "
-               "radio power <2..17> | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct>\n");
+               "radio power <2..17> | radio duty off|10|1 | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct>\n");
     } else if (strcmp(line, "id") == 0) {
         app_config_t c;
         config_get(&c);
@@ -513,6 +545,8 @@ static void handle(char *line)
         cmd_radio_show();
     } else if (strncmp(line, "radio power ", 12) == 0) {
         cmd_radio_power(line + 12);
+    } else if (strncmp(line, "radio duty ", 11) == 0) {
+        cmd_radio_duty(line + 11);
     } else if (strncmp(line, "radio profile ", 14) == 0) {
         cmd_radio_profile(line + 14);
     } else if (strncmp(line, "survey ", 7) == 0) {
