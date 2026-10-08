@@ -21,13 +21,21 @@ static const char *TAG = "sx127x";
 #define REG_PA_CONFIG       0x09
 #define REG_OCP             0x0B
 #define REG_LNA             0x0C
+#define REG_FIFO_ADDR_PTR   0x0D
 #define REG_FIFO_TX_BASE    0x0E
 #define REG_FIFO_RX_BASE    0x0F
+#define REG_FIFO_RX_CURRENT 0x10
 #define REG_IRQ_FLAGS       0x12
+#define REG_RX_NB_BYTES     0x13
+#define REG_MODEM_STAT      0x18
+#define REG_PKT_SNR         0x19
+#define REG_PKT_RSSI        0x1A
+#define REG_HOP_CHANNEL     0x1C
 #define REG_MODEM_CONFIG1   0x1D
 #define REG_MODEM_CONFIG2   0x1E
 #define REG_PREAMBLE_MSB    0x20
 #define REG_PREAMBLE_LSB    0x21
+#define REG_PAYLOAD_LENGTH  0x22
 #define REG_MODEM_CONFIG3   0x26
 #define REG_IF_FREQ2        0x2F
 #define REG_IF_FREQ1        0x30
@@ -45,12 +53,20 @@ static const char *TAG = "sx127x";
 #define OPMODE_LF           0x08   // LowFrequencyModeOn: band 2/3 registers (< 525 MHz)
 #define MODE_SLEEP          0x00
 #define MODE_STDBY          0x01
+#define MODE_TX             0x03
+#define MODE_RX_CONT        0x05
+
+// RegDioMapping1: DIO0 = 00 RxDone, 01 TxDone
+#define DIO0_RX_DONE        0x00
+#define DIO0_TX_DONE        0x40
 
 #define SPI_CLOCK_HZ        8000000   // SX127x max 10 MHz
 
 static spi_device_handle_t s_spi;
 static SemaphoreHandle_t   s_lock;
 static sx127x_info_t       s_info;
+static uint8_t             s_burst_tx[LORA_MAX_PAYLOAD + 1];
+static uint8_t             s_burst_rx[LORA_MAX_PAYLOAD + 1];
 
 static uint8_t reg_read(uint8_t reg)
 {
@@ -276,4 +292,133 @@ void sx127x_get_info(sx127x_info_t *out)
     if (s_lock) {
         xSemaphoreGive(s_lock);
     }
+}
+
+// ---------------------------------------------------------------- TX / RX
+
+// Burst access: one address byte followed by n data bytes (FIFO).
+static void fifo_write(const uint8_t *data, uint8_t n)
+{
+    s_burst_tx[0] = REG_FIFO | 0x80;
+    memcpy(&s_burst_tx[1], data, n);
+    spi_transaction_t t = { .length = 8 * (1 + (size_t)n), .tx_buffer = s_burst_tx };
+    spi_device_polling_transmit(s_spi, &t);
+}
+
+static void fifo_read(uint8_t *data, uint8_t n)
+{
+    memset(s_burst_tx, 0, 1 + (size_t)n);
+    s_burst_tx[0] = REG_FIFO & 0x7F;
+    spi_transaction_t t = { .length = 8 * (1 + (size_t)n), .tx_buffer = s_burst_tx, .rx_buffer = s_burst_rx };
+    spi_device_polling_transmit(s_spi, &t);
+    memcpy(data, &s_burst_rx[1], n);
+}
+
+esp_err_t sx127x_set_dio0_isr(void (*isr)(void *), void *arg)
+{
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {   // already installed is fine
+        return err;
+    }
+    err = gpio_set_intr_type(PIN_LORA_DIO0, GPIO_INTR_POSEDGE);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return gpio_isr_handler_add(PIN_LORA_DIO0, isr, arg);
+}
+
+bool sx127x_dio0_level(void)
+{
+    return gpio_get_level(PIN_LORA_DIO0) != 0;
+}
+
+esp_err_t sx127x_start_rx(void)
+{
+    if (!s_info.present || !s_info.configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    set_mode(MODE_STDBY);
+    reg_write(REG_DIO_MAPPING1, DIO0_RX_DONE);
+    reg_write(REG_FIFO_RX_BASE, 0x00);
+    reg_write(REG_FIFO_ADDR_PTR, 0x00);
+    reg_write(REG_IRQ_FLAGS, 0xFF);
+    set_mode(MODE_RX_CONT);
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t sx127x_start_tx(const uint8_t *data, uint8_t len)
+{
+    if (!s_info.present || !s_info.configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    set_mode(MODE_STDBY);
+    reg_write(REG_DIO_MAPPING1, DIO0_TX_DONE);
+    reg_write(REG_FIFO_TX_BASE, 0x00);
+    reg_write(REG_FIFO_ADDR_PTR, 0x00);
+    fifo_write(data, len);
+    reg_write(REG_PAYLOAD_LENGTH, len);
+    reg_write(REG_IRQ_FLAGS, 0xFF);
+    set_mode(MODE_TX);
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+uint8_t sx127x_take_irq_flags(void)
+{
+    if (!s_info.present) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint8_t f = reg_read(REG_IRQ_FLAGS);
+    reg_write(REG_IRQ_FLAGS, f);
+    xSemaphoreGive(s_lock);
+    return f;
+}
+
+esp_err_t sx127x_read_packet(sx127x_packet_t *out)
+{
+    if (!s_info.present) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint8_t len = reg_read(REG_RX_NB_BYTES);
+    uint8_t start = reg_read(REG_FIFO_RX_CURRENT);
+    int8_t snr = (int8_t)reg_read(REG_PKT_SNR);
+    uint8_t rssi_raw = reg_read(REG_PKT_RSSI);
+    bool crc_on = (reg_read(REG_HOP_CHANNEL) & 0x40) != 0;   // CrcOnPayload from the received header
+    reg_write(REG_FIFO_ADDR_PTR, start);
+    if (len) {
+        fifo_read(out->data, len);
+    }
+    xSemaphoreGive(s_lock);
+
+    out->len = len;
+    out->crc_on = crc_on;
+    out->snr_q4 = snr;
+    // Datasheet 5.5.5, LF port (band 2/3): -164 dBm offset. Below the noise floor the SNR term applies;
+    // above it 16/15 * PacketRssi corrects the linearity.
+    if (snr < 0) {
+        out->rssi_dbm = (int16_t)(-164 + rssi_raw + snr / 4);
+    } else {
+        out->rssi_dbm = (int16_t)(-164 + (rssi_raw * 16) / 15);
+    }
+    return len ? ESP_OK : ESP_ERR_INVALID_SIZE;
+}
+
+bool sx127x_channel_busy(void)
+{
+    if (!s_info.present) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint8_t st = reg_read(REG_MODEM_STAT);
+    xSemaphoreGive(s_lock);
+    // bit0 signal detected, bit1 signal synchronized, bit3 header info valid
+    return (st & 0x0B) != 0;
 }
