@@ -56,3 +56,11 @@ uint32_t  radio_ctl_airtime_us(uint8_t len);          // with the current parame
 // True if a frame of len bytes fits the duty-cycle budget right now (estimate from the last
 // accounting update, at most 1 s old).
 bool      radio_ctl_duty_ok(uint8_t len);
+// Temporary parameters (rescue channel) without touching the config; NULL = back to the
+// parameters of the last radio_ctl_apply().
+esp_err_t radio_ctl_tune(const lora_params_t *p);
+// Waits until the TX queue is empty and no frame is on air.
+bool      radio_ctl_wait_idle(uint32_t timeout_ms);
+bool      radio_ctl_tx_idle(void);               // nothing queued, waiting or on air
+int64_t   radio_ctl_last_tx_end_us(void);        // esp_timer time the last transmission ended
+void      radio_ctl_get_applied(lora_params_t *out);

@@ -18,7 +18,7 @@ static const char *TAG = "radio";
 
 #define EV_DIO0            0x01
 #define EV_WAKE            0x02
-#define TXQ_LEN            8
+#define TXQ_LEN            12   // a server turn: up to 8 data frames + POLL + spare
 #define LBT_MAX_DEFER_US   1000000     // give up waiting for a free channel after 1 s
 #define TX_TIMEOUT_EXTRA_MS 100
 #define RADIO_TASK_PRIO    10
@@ -51,8 +51,13 @@ static RTC_NOINIT_ATTR duty_rtc_t s_duty_rtc;
 static uint32_t s_time_base_s;         // added to uptime so the window time is continuous
 static bool     s_duty_restored;
 static bool          s_reconf_req;
+static bool          s_reconf_tune;       // temporary parameters (rescue channel), not the config
 static app_config_t  s_reconf_cfg;        // lora fields + duty + antenna only are used
 static esp_err_t     s_reconf_err;
+static app_config_t  s_applied;           // last config applied (secrets cleared)
+static volatile bool s_tx_busy;           // a frame is being transmitted
+static volatile bool s_tx_pending;        // a frame left the queue and waits (not_before/LBT) or is on air
+static volatile int64_t s_tx_end_us;      // end of the last transmission
 
 static tx_item_t        s_item;           // radio task only
 static sx127x_packet_t  s_pkt;            // radio task only
@@ -171,7 +176,9 @@ static void handle_irq(void)
 
 static void transmit(const tx_item_t *it, uint32_t airtime_us)
 {
+    s_tx_busy = true;
     if (sx127x_start_tx(it->data, it->len) != ESP_OK) {
+        s_tx_busy = false;
         sx127x_start_rx();
         return;
     }
@@ -200,6 +207,8 @@ static void transmit(const tx_item_t *it, uint32_t airtime_us)
         ESP_LOGW(TAG, "TxDone timeout (%u B)", it->len);
     }
     sx127x_start_rx();
+    s_tx_end_us = esp_timer_get_time();
+    s_tx_busy = false;
     stat_update_duty();
 }
 
@@ -207,6 +216,7 @@ static void radio_task(void *arg)
 {
     sx127x_start_rx();
     bool have_item = false;
+    s_tx_pending = false;
     int64_t defer_start = 0;
     int64_t last_duty_update = 0;
 
@@ -217,9 +227,13 @@ static void radio_task(void *arg)
         if (s_reconf_req) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
             app_config_t c = s_reconf_cfg;
+            bool tune = s_reconf_tune;
             s_reconf_req = false;
             xSemaphoreGive(s_lock);
             s_reconf_err = configure(&c);
+            if (!tune && s_reconf_err == ESP_OK) {
+                s_applied = c;
+            }
             if (s_reconf_err == ESP_OK) {
                 sx127x_start_rx();
             }
@@ -232,6 +246,7 @@ static void radio_task(void *arg)
 
         if (!have_item && xQueueReceive(s_txq, &s_item, 0) == pdTRUE) {
             have_item = true;
+            s_tx_pending = true;
             defer_start = 0;
         }
         if (have_item) {
@@ -250,6 +265,7 @@ static void radio_task(void *arg)
                 s_st.stats.tx_drop_antenna++;
                 xSemaphoreGive(s_lock);
                 have_item = false;
+                s_tx_pending = false;
                 continue;
             }
             if (sx127x_channel_busy() && (defer_start == 0 || now - defer_start < LBT_MAX_DEFER_US)) {
@@ -269,10 +285,12 @@ static void radio_task(void *arg)
                 s_st.stats.tx_drop_duty++;
                 xSemaphoreGive(s_lock);
                 have_item = false;
+                s_tx_pending = false;
                 continue;
             }
             transmit(&s_item, air);
             have_item = false;
+            s_tx_pending = false;
         }
 
         const int64_t now = esp_timer_get_time();
@@ -309,6 +327,10 @@ esp_err_t radio_ctl_init(const app_config_t *cfg)
     if (err != ESP_OK) {
         return err;
     }
+    s_applied = *cfg;
+    memset(s_applied.sta_pass, 0, sizeof(s_applied.sta_pass));
+    memset(s_applied.ap_pass, 0, sizeof(s_applied.ap_pass));
+    memset(s_applied.net_key, 0, sizeof(s_applied.net_key));
     if (xTaskCreatePinnedToCore(radio_task, "radio", RADIO_TASK_STACK, NULL, RADIO_TASK_PRIO, &s_task, 1) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -331,6 +353,7 @@ esp_err_t radio_ctl_apply(const app_config_t *cfg)
     memset(s_reconf_cfg.sta_pass, 0, sizeof(s_reconf_cfg.sta_pass));   // secrets are not needed here
     memset(s_reconf_cfg.ap_pass, 0, sizeof(s_reconf_cfg.ap_pass));
     memset(s_reconf_cfg.net_key, 0, sizeof(s_reconf_cfg.net_key));
+    s_reconf_tune = false;
     s_reconf_req = true;
     xSemaphoreGive(s_lock);
     xTaskNotify(s_task, EV_WAKE, eSetBits);
@@ -338,6 +361,55 @@ esp_err_t radio_ctl_apply(const app_config_t *cfg)
         return ESP_ERR_TIMEOUT;
     }
     return s_reconf_err;
+}
+
+esp_err_t radio_ctl_tune(const lora_params_t *p)
+{
+    if (!s_task) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_reconf_cfg = s_applied;
+    if (p) {
+        s_reconf_cfg.lora = *p;
+    }
+    s_reconf_tune = p != NULL;
+    s_reconf_req = true;
+    xSemaphoreGive(s_lock);
+    xTaskNotify(s_task, EV_WAKE, eSetBits);
+    if (xSemaphoreTake(s_reconf_done, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return s_reconf_err;
+}
+
+bool radio_ctl_tx_idle(void)
+{
+    return !s_tx_pending && !s_tx_busy && s_txq && uxQueueMessagesWaiting(s_txq) == 0;
+}
+
+int64_t radio_ctl_last_tx_end_us(void)
+{
+    return s_tx_end_us;
+}
+
+bool radio_ctl_wait_idle(uint32_t timeout_ms)
+{
+    int64_t end = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    while (esp_timer_get_time() < end) {
+        if (radio_ctl_tx_idle()) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return false;
+}
+
+void radio_ctl_get_applied(lora_params_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_applied.lora;
+    xSemaphoreGive(s_lock);
 }
 
 void radio_ctl_get_status(radio_status_t *out)
