@@ -35,3 +35,4 @@ secrets/
 # Host test binaries
 tests/host/test_config_migrate
 tests/host/test_lora_params
+tests/host/test_link

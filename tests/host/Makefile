@@ -4,7 +4,7 @@ CFLAGS  ?= -std=c11 -Wall -Wextra -Werror -O1 -g
 SRC_DIR := ../../src
 INCLUDES := -I$(SRC_DIR) -Istubs
 
-TESTS := test_config_migrate test_lora_params
+TESTS := test_config_migrate test_lora_params test_link
 
 all: run
 
@@ -13,6 +13,9 @@ test_config_migrate: test_config_migrate.c $(SRC_DIR)/app/config_migrate.c $(SRC
 
 test_lora_params: test_lora_params.c $(SRC_DIR)/radio/lora_params.c $(SRC_DIR)/radio/lora_params.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(INCLUDES) -o $@ test_lora_params.c $(SRC_DIR)/radio/lora_params.c
+
+test_link: test_link.c $(SRC_DIR)/link/frame.c $(SRC_DIR)/link/frame.h $(SRC_DIR)/radio/duty.c $(SRC_DIR)/radio/duty.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(INCLUDES) -o $@ test_link.c $(SRC_DIR)/link/frame.c $(SRC_DIR)/radio/duty.c
 
 run: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
