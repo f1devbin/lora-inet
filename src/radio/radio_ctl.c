@@ -383,6 +383,11 @@ esp_err_t radio_ctl_tune(const lora_params_t *p)
     return s_reconf_err;
 }
 
+bool radio_ctl_rx_signal(void)
+{
+    return !s_tx_busy && sx127x_channel_busy();   // driver lock serialises SPI access
+}
+
 bool radio_ctl_tx_idle(void)
 {
     return !s_tx_pending && !s_tx_busy && s_txq && uxQueueMessagesWaiting(s_txq) == 0;
@@ -466,6 +471,25 @@ uint32_t radio_ctl_airtime_us(uint8_t len)
     lora_params_t p = s_st.params;
     xSemaphoreGive(s_lock);
     return lora_airtime_us(&p, len);
+}
+
+uint32_t radio_ctl_duty_budget_ms(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t budget = s_st.stats.duty_budget_ms;
+    xSemaphoreGive(s_lock);
+    return budget;
+}
+
+uint32_t radio_ctl_duty_left_ms(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t used = s_st.stats.duty_used_ms, budget = s_st.stats.duty_budget_ms;
+    xSemaphoreGive(s_lock);
+    if (budget == UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    return used >= budget ? 0 : budget - used;
 }
 
 bool radio_ctl_duty_ok(uint8_t len)
