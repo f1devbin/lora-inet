@@ -3,7 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_rom_crc.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -33,8 +36,20 @@ static TaskHandle_t      s_task;
 static QueueHandle_t     s_txq;
 static radio_status_t    s_st;
 static radio_rx_cb_t     s_rx_cb;
-static duty_window_t     s_duty;          // radio task only
-
+// Duty-cycle window in RTC memory: survives software restarts, panics, watchdog resets, OTA
+// reboots and rollbacks. A power-on reset (on ESP32 classic also the RESET/EN button) or a
+// brownout starts a fresh window. Time continues from the last stored minute, i.e. the time
+// the device was rebooting counts as zero (conservative: never under-counts usage).
+#define DUTY_RTC_MAGIC 0x44555459u   // "DUTY"
+typedef struct {
+    uint32_t      magic;
+    duty_window_t w;
+    uint32_t      crc;
+} duty_rtc_t;
+static RTC_NOINIT_ATTR duty_rtc_t s_duty_rtc;
+#define s_duty (s_duty_rtc.w)          // radio task only
+static uint32_t s_time_base_s;         // added to uptime so the window time is continuous
+static bool     s_duty_restored;
 static bool          s_reconf_req;
 static app_config_t  s_reconf_cfg;        // lora fields + duty + antenna only are used
 static esp_err_t     s_reconf_err;
@@ -53,7 +68,34 @@ static void dio0_isr(void *arg)
 
 static uint32_t now_s(void)
 {
-    return (uint32_t)(esp_timer_get_time() / 1000000);
+    return s_time_base_s + (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+static uint32_t duty_crc(void)
+{
+    return esp_rom_crc32_le(0, (const uint8_t *)&s_duty_rtc.w, sizeof(s_duty_rtc.w));
+}
+
+static void duty_seal(void)
+{
+    s_duty_rtc.magic = DUTY_RTC_MAGIC;
+    s_duty_rtc.crc = duty_crc();
+}
+
+static void duty_restore(void)
+{
+    esp_reset_reason_t r = esp_reset_reason();
+    bool warm = r == ESP_RST_SW || r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT ||
+                r == ESP_RST_WDT || r == ESP_RST_DEEPSLEEP;
+    if (warm && s_duty_rtc.magic == DUTY_RTC_MAGIC && s_duty_rtc.crc == duty_crc() && s_duty_rtc.w.started) {
+        s_time_base_s = s_duty_rtc.w.last_min * 60u;
+        s_duty_restored = true;
+    } else {
+        duty_reset(&s_duty_rtc.w);
+        s_time_base_s = 0;
+        s_duty_restored = false;
+    }
+    duty_seal();
 }
 
 // Programs the chip and the TX gates. Caller: init (before the task) or the radio task.
@@ -92,6 +134,7 @@ static esp_err_t configure(const app_config_t *cfg)
 static void stat_update_duty(void)
 {
     uint32_t used = duty_used_us(&s_duty, now_s());
+    duty_seal();
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_st.stats.duty_used_ms = used / 1000;
     xSemaphoreGive(s_lock);
@@ -152,6 +195,7 @@ static void transmit(const tx_item_t *it, uint32_t airtime_us)
     xSemaphoreGive(s_lock);
     if (done) {
         duty_add(&s_duty, now_s(), airtime_us);
+        duty_seal();
     } else {
         ESP_LOGW(TAG, "TxDone timeout (%u B)", it->len);
     }
@@ -218,7 +262,9 @@ static void radio_task(void *arg)
                 continue;
             }
             const uint32_t air = lora_airtime_us(&p, s_item.len);
-            if (!duty_allows(&s_duty, now_s(), air, duty)) {
+            bool allowed = duty_allows(&s_duty, now_s(), air, duty);
+            duty_seal();
+            if (!allowed) {
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 s_st.stats.tx_drop_duty++;
                 xSemaphoreGive(s_lock);
@@ -245,7 +291,12 @@ esp_err_t radio_ctl_init(const app_config_t *cfg)
     if (!s_lock || !s_reconf_done || !s_txq) {
         return ESP_ERR_NO_MEM;
     }
-    duty_reset(&s_duty);
+    duty_restore();
+    if (s_duty_restored) {
+        ESP_LOGI(TAG, "duty-cycle window restored after restart: %lu ms used in the last hour",
+                 (unsigned long)(duty_used_us(&s_duty, now_s()) / 1000));
+        duty_seal();
+    }
     esp_err_t err = sx127x_init();
     if (err != ESP_OK) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
