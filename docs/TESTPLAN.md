@@ -2,6 +2,8 @@
 
 Status of each check is recorded in the release notes ([CHANGELOG.md](../CHANGELOG.md)); measurements go to [MEASUREMENTS.md](MEASUREMENTS.md).
 
+**General rule: microSD is optional.** Every stage is checked without a card. A missing, removed or failing card may only change the status ("SD: none"), never break a function.
+
 ## Automated (host)
 
 ```bash
@@ -12,6 +14,8 @@ make -C tests/host        # requires gcc + make
 |------|--------|
 | `test_config_migrate` | config blob decode: migration from **every** previous version (v1, v2) to the current one, round trip of the current version, newer/invalid/truncated blobs |
 | `test_lora_params` | airtime, raw bitrate, LDRO, parameter validation against AN1200.13 reference values |
+| `test_link` | protocol v2 header roundtrip, SACK, trailer sizes, magic/version/short errors, duty-cycle window |
+| `test_transport` | selective repeat (SACK, retries, lost turns refunded, age limit from the first transmission), reassembly, lossy channel 0/10/40 % |
 
 ## Config migration rules
 
@@ -85,6 +89,52 @@ Bench numbers (L3) check the implementation, not the radio range: at 10 cm the l
 | S12 | Map: walk with a GPX logger, `tools/coverage_map.py` with the SD file and the track | points on the walked path, colours plausible, NO LINK points where the display said so; `python3 tests/tools/test_coverage_map.py` passes |
 | S13 | Board with a broken display (CE18 as CLIENT) | LED patterns 1/2/3 flashes follow the level |
 | S14 | Duty limit 1 % on a slow profile | display `DUTY LIMIT: skip`, `skip` rows in the journal |
+
+## Stage 3: transport, polling, JOIN, profile change
+
+Bench, ~10 cm, 2 dBm, FAST unless noted, no SD card. `lora drop <pct>` simulates loss of received frames (until reboot); `tools/bench_bulk.sh <sender> <receiver> [bytes] [packet]` runs `lora bulk` and prints `link show` of both sides.
+
+| # | Check | Expected | Result (0.4.0, v2) |
+|---|-------|----------|--------------------|
+| T3-1 | Both boards start | CLIENT `joined` within 3 BEACON intervals, SERVER lists slot 1 | ✓ |
+| T3-2 | Reboot the CLIENT | re-join with the same slot | ✓ |
+| T3-3 | Reboot the SERVER | CLIENT sees a new `boot_id`, re-joins without user action | ✓ |
+| T3-4 | JOIN under 20 % loss | `joins … (repeated n)`: a repeated JOIN_REQ is answered without a session reset | ✓ |
+| T3-5 | `lora bulk 20000 1000`, both directions | given up 0, receiver `test rx 20000 B` | ✓ 12.7 / 13.3 kbit/s |
+| T3-6 | Same with `lora drop 20` on both | 20/20 packets, given up 0, evicted 0, timeout 0 | ✓ 9.9 / 8.8 kbit/s |
+| T3-7 | Server `radio profile balanced`, then `fast`, client joined | client follows at the agreed time, no re-join; bulk works on BALANCED | ✓ (3.9 kbit/s on BALANCED) |
+| T3-8 | Client alone on another profile | lost → search (3 BEACON intervals) → rescue listen → rescue BEACON → joined | ✓ (v1) |
+| T3-9 | Duty limit 1 % on **both**, `lora bulk 100000 1000` downlink | data stops at the reserve with whole packets only, client stays joined ≥ 5 min, idle POLL ≈ 13 s, no reassembly timeout | ✓ 69 KB, then idle |
+| T3-10 | Duty limit 1 % on the **client** only, uplink 100 KB | server polls at the client's interval (≈ 15 s), whole packets only, client online | ✓ 72 KB, then idle |
+| T3-11 | Duty limit back to off | normal polling within one interval | ✓ |
+| T3-12 | Frame of another `net_id` (other network key, stage 4) | dropped, `rx_other_net` grows, no neighbour | stage 4 |
+| T3-13 | v1 board next to a v2 board | `rx_version` grows, nothing joins | not run |
+| T3-14 | Long run: 1 h idle joined | no re-join, offline 0 | not run |
+
+## Stage 4: encryption (planned checks)
+
+| # | Check | Expected |
+|---|-------|----------|
+| C1 | CCM nonce: reboot the CLIENT during traffic | the server accepts only a new JOIN (new keys); old-session frames are rejected; `ctr` never repeats under one key (log check) |
+| C2 | Reboot the SERVER during traffic | client re-joins, new keys |
+| C3 | Replay a recorded frame | rejected by the replay window |
+| C4 | Client with the server fingerprint set, server with another static key (e.g. after factory reset) | JOIN refused, clear error on the client |
+| C5 | No fingerprint set on the client | JOIN works, web UI shows "server not verified" |
+| C6 | Wrong network key on one board | no JOIN, `rx_other_net` grows |
+| C7 | Network key and passwords never in logs / config export | grep of the boot log and export |
+
+## Stage 12: relay (planned checks)
+
+Frame with a wrong hop tag is not forwarded; Meshtastic packets on air are ignored; duplicates are not multiplied; the forwarding budget is respected; "favourites only" passes nothing else; public mode only with its own limit and lowest priority.
+
+## Partition table B (before stage 6)
+
+| # | Check | Expected |
+|---|-------|----------|
+| P1 | Before: full flash backup (mode 600), survey export, `config show` saved | files present |
+| P2 | Flash table B + firmware, keep NVS (same offset), erase the grown NVS tail and otadata | `config show` identical, role/passwords/radio unchanged, client re-joins |
+| P3 | Survey without a card after the change | buffer shows n/1280 |
+| P4 | coredump partition | `esp_core_dump` finds a valid empty partition at boot (no error) |
 
 ## Self-check after OTA (rollback)
 

@@ -4,6 +4,31 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added — stage 3 (reliable transport, polling, JOIN, profile change) — 0.4.0-stage3
+- **Protocol v2** (breaking): `net_id` in the header, trailer with AEAD tag (stage 4) and a 4-byte hop tag on every frame; 223 B payload per frame. Frames of another network id are dropped (`rx_other_net`).
+- Server polling MAC (`src/link/mac.c`): round robin, adaptive idle interval, probes after silent turns, early end of silent turns, offline detection, session drop after 120 s.
+- Unauthenticated JOIN (slot table in NVS, repeated requests answered without a session reset); client search / rescue listen states.
+- Over-the-air profile change with an agreed switch time; rescue channel (RANGE, 434.300 MHz) with rescue BEACONs.
+- Selective repeat transport with SACK (window 8), packet queues with priorities, fragmentation up to 16 × 223 B, reassembly with 6 slots per peer.
+- Duty-cycle aware access: idle polling within 1/4 of the budget, data stops at a 10 % reserve, whole packets only, client reports its limit in ACK.
+- HTTP API version 1: `"api": 1` in every JSON object response and the WebSocket status, `X-API-Version` header; reference in `docs/API.md`.
+- Console: `link show`, `lora bulk`, `lora drop` (test), `radio duty off|10|1`; MAC state in the status JSON. `tools/bench_bulk.sh`.
+
+### Changed
+- Radio changes from web and console go through the link layer: with joined clients a shared parameter change is negotiated over the air.
+- Keepalive PINGs replaced by polling; joined clients do not send BEACONs.
+- Crypto plan: AES-128-CCM (8-byte tag) + hop tag + X25519 JOIN instead of AES-128-GCM.
+- Link test frame size is the on-air size, 38–255 B.
+
+### Fixed
+- Repeated JOIN_REQ reset a session in use (packets lost silently).
+- Late answers to a previous turn were counted for the current one (tries burnt, turn cut short).
+- ARQ age counted from the push, so frames waiting for airtime expired unsent.
+- Reassembly eviction considered only two of six slots; timeout now by inactivity.
+- A searching client gave up before hearing a second BEACON (search window now ≥ 3 BEACON intervals).
+- `POST /api/link/test` answered invalid arguments with 409 instead of 400.
+
+
 ### Added — coverage survey
 - Survey mode (web, `survey on|off`): CLIENT PINGs the server (3 s, ≤ 10 % airtime, duty limit respected and shown), both directions measured, loss of the last 20, level 0–5, LED flash patterns; SERVER logs received PINGs and lists clients on its display.
 - Big-font OLED survey screens (scale 3, ↑↓ glyphs), NO LINK indication.

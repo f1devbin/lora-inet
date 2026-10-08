@@ -16,6 +16,25 @@ Relays on the same frequency multiply airtime per delivered frame by (hops + 1):
 
 ## Results
 
+### 2026-10-08 — stage 3 transport (bench)
+
+Both boards ~10 cm, 2 dBm, 434.300 MHz, no SD card. `lora bulk <bytes> 1000` = packets of 1000 B (5 fragments), goodput = test payload over the time until every frame is acknowledged. "Loss 20 %" = `lora drop 20` on both boards: 20 % of received frames discarded in software in each direction (so ≈ 36 % of turns lose either the POLL or the answer).
+
+| Firmware | Profile | Condition | Direction | Goodput | Retransmissions | Given up |
+|----------|---------|-----------|-----------|---------|-----------------|----------|
+| 0.4.0 (v1 header) | FAST | clean | down / up | 13.4 / 14.1 kbit/s | 0 | 0 |
+| 0.4.0 (v1) | BALANCED | clean | down | 4.25 kbit/s | 0 | 0 |
+| 0.4.0 (v1), before fixes | FAST | loss 20 % | down | 5.0–5.2 kbit/s | 86–96 | 1–7 (packets lost) |
+| 0.4.0 (v1), probe + early end of silent turns | FAST | loss 20 % | down / up | 9.9 / 8.8 kbit/s | 27 / 28 | 0 |
+| 0.4.0 (v2 header, 223 B payload) | FAST | clean | down / up | 12.7 / 13.3 kbit/s | 1 / 0 | 0 |
+| 0.4.0 (v2) | BALANCED | clean | down | 3.9 kbit/s (10 KB) | 2 | 0 |
+
+Duty-cycle limit 1 % (36 s/h): downlink 100 KB with the limit on both boards delivered 69 KB in whole packets, then data stopped at the reserve; the client stayed joined with an idle POLL every 13.2 s (observed > 4 min). Same on the uplink with the limit on the client only: 72 KB, server polled every 15.2 s (the client's interval).
+
+Rescue path (v1): client alone switched to RANGE; uptime 219 s lost the server → search → rescue listen at 280 s → rescue BEACON at 297 s → joined on the server's profile at 302 s (83 s after the loss). Search window since then: max(45 s, 3 × BEACON interval + 5 s).
+
+What changed the numbers under loss: lost turns no longer consume retries; after a silent turn the server sends a bare POLL to learn what arrived instead of resending the whole window (duplicates 57 → 0); a turn without an answer preamble ends after ≈ 70 ms instead of the full answer window (≈ 0.9 s).
+
 ### 2026-10-08 — survey mode, first run (bench)
 
 Firmware 0.3.0-survey, both boards on the table (~10 cm), FAST, 2 dBm, no SD card (flash buffer). CLIENT: 26 PINGs in 80 s, 26 answers, ↓ −32 dBm / 5.2 dB, ↑ −32 dBm / 5.2 dB, RTT 43 ms, level 4. Flash export: 78 records, CSV and JSON valid. Free heap with survey + journal + SD driver: 158 KB (min 143 KB).

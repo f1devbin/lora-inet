@@ -1,6 +1,6 @@
 # Architecture
 
-Status: stage 1. Sections marked *(planned)* describe the target design and change as stages land.
+Status: stage 3 done. Sections marked *(planned)* describe the target design and change as stages land.
 
 ## Overview
 
@@ -21,7 +21,7 @@ Per device the services are chosen in the UI: Tunnel, Data, or Tunnel + Data. Pr
  │ data bridge: whitelist, topic ids, deadband, last-value queue                              │
  │ LoRa netif 10.218.0.(N+1) ────┼── tunnel ──────────────────┼── LoRa netif 10.218.0.1/24   │
  └──────────────┬────────────────┘                            └──────────────┬───────────────┘
-                └──── link: priority queues, seq/SACK, polling, AES-128-GCM ──┘
+                └──── link: priority queues, seq/SACK, polling, AES-128-CCM ──┘
                        PHY: SX1278 LoRa ≤ 255 B per frame   (optional relays in between)
 ```
 
@@ -33,7 +33,7 @@ Design decisions:
 - **IPv6 is not carried** over the air.
 - **Server polls clients** (half-duplex medium, one master): 1 server + N clients; MVP is 1 + 1.
 - **Data channel borrows MQTT-SN ideas** (predefined/registered topic ids, compact publish) but is not an MQTT-SN gateway: no sessions or sleeping-client logic are needed, the link layer already handles delivery.
-- **Relays** forward frames without decrypting (end-to-end GCM), only for favorites, with hop limit and duplicate cache. No automatic mesh routing: the server knows each client's path. See [PROTOCOL.md](PROTOCOL.md#relaying-later-stage).
+- **Relays** forward frames without decrypting: they check the network hop tag, the payload stays end-to-end encrypted (AES-128-CCM with session keys from an X25519 JOIN). Modes, budgets and the duplicate cache: [PROTOCOL.md](PROTOCOL.md#relaying-stage-12-planned). No automatic mesh routing.
 
 ## Address plan
 
@@ -77,7 +77,15 @@ A router LAN that is itself 10.10.10.0/24 cannot be used as SERVER uplink (same 
 | `src/net/` | address plan, Wi-Fi AP/STA manager |
 | `src/web/` | HTTP server, REST API, WebSocket, single-page UI (`index.html`, en/ru) |
 
-Planned: `src/link/` (framing, priority queues, ARQ, polling, relay), `src/crypto/`, `src/tunnel/` (lwIP netif, NAPT, DNS), `src/data/` (MQTT bridge, topic table, filters, local sensors).
+| `src/link/frame.*` | protocol v2 header encode/decode, trailer sizes (host-tested) |
+| `src/link/link.*` | link task: neighbour table, BEACON, PING/PONG, link test, survey hooks; routes MAC frames, executes MAC actions outside its lock |
+| `src/link/mac.*` | stage 3 MAC: server polling, JOIN, sessions, packet queues, fragmentation, profile proposal, rescue channel, duty-cycle budget, bulk test |
+| `src/link/arq.*`, `reasm.*` | selective repeat window / SACK and reassembly (pure C, host-tested) |
+| `src/crypto/` | SHA-256, HMAC, PBKDF2 over the PSA Crypto API |
+
+Planned: `src/stats/` (traffic accounting, stage 3b), `src/tunnel/` (lwIP netif, NAPT, DNS), `src/data/` (MQTT bridge, topic table, filters, local sensors), `src/bot/` (Telegram).
+
+The HTTP API is documented in [API.md](API.md) and versioned (`"api"` in every JSON object, `X-API-Version` header).
 
 ## MQTT components *(planned)*
 
@@ -118,17 +126,19 @@ Rollback is enabled in the bootloader. A new image is confirmed only after 30 s 
 | `console` | 2 | 3584 | serial console (UART0 RX) |
 | `health` | 2 | 3072 | only on a pending OTA image: self-check after 30 s, then exits |
 | ESP-IDF Wi-Fi / lwIP / esp_timer | system | — | |
-| `radio` | 10 (core 1) | 4096 | owns SPI + DIO0 IRQ; continuous RX, TX queue (8), listen before talk, duty-cycle window, antenna gate |
+| `radio` | 10 (core 1) | 4096 | owns SPI + DIO0 IRQ; continuous RX, TX queue (12), listen before talk, duty-cycle window, antenna gate, temporary tune (rescue channel) |
 | `survey` | 4 | 3584 | survey PING timing, state for display/web |
 | `survey_log` | 2 | 4096 | journal: SD card CSV or flash ring |
-| `link` | 5 (core 1) | 4096 | stage 2: BEACON, keepalive PING, link test, neighbour table; later ARQ, fragmentation, polling, relay |
+| `link` | 5 (core 1) | 4096 | 20 ms tick: BEACON, link test, neighbour table, MAC tick (polling, ARQ, fragmentation, JOIN, profile change); MAC actions (switch/tune radio, save slot table) run after the lock is released |
 | `mqtt` / `mosquitto` *(planned)* | 4 | 6144 / 5120 | data channel |
 
 SPI is only used by the radio task (reconfiguration from the web/console is handed to it and waited for); the driver also serialises access with a mutex. Received frames are passed to the link layer in the radio task context; the link layer only queues replies. Lock order is always link → radio.
 
 Duty-cycle accounting is a sliding one-hour window of 60 one-minute buckets kept in `RTC_NOINIT` memory with a magic and CRC32. It survives software restarts (web/console reboot, OTA, config rollback), panics and watchdog resets; time continues from the last stored minute, so the reboot itself counts as zero time (usage is never under-counted). A power-on reset or brownout starts a fresh window — on ESP32 classic this includes the RESET (EN) button, which resets the whole chip (reset reason `POWERON`, RTC memory not retained).
 
-Periodic housekeeping is capped by airtime: BEACON ≤ 1 %, keepalive PING+PONG ≤ 2 % per peer. The configured interval is raised when needed (e.g. RANGE: 46 s instead of 30 s / 10 s); the effective values are shown in the log, `neigh` and the status JSON.
+Periodic housekeeping is capped by airtime: BEACON ≤ 1 %, idle POLL+ACK ≤ 5 % (and ≤ 1/4 of a duty-cycle budget). The effective values are shown in the log, `link show` and the status JSON. With a duty-cycle limit the MAC keeps 1/10 of the budget for POLL/ACK/BEACON, admits a packet only if all its fragments fit and lets a started packet finish; see [PROTOCOL.md](PROTOCOL.md#duty-cycle-limit).
+
+MAC timing relies on radio facts exported by `radio_ctl`: `radio_ctl_tx_idle()` (nothing queued, waiting for LBT or on air) and `radio_ctl_last_tx_end_us()`. A turn's answer window starts when the POLL has really left the radio, and an answer that arrives while the turn's own frames are still queued belongs to the previous turn (`stale`). `radio_ctl_rx_signal()` (preamble/header detected) ends a silent turn early.
 
 ## RAM budget
 
@@ -138,7 +148,7 @@ Planned additions (estimates):
 
 | Item | RAM |
 |------|-----|
-| Link: reassembly 2 × 1.5 KB per peer, TX window 8 × 255 B, priority queues 2 × 8 KB | ≈ 22 KB |
+| Link (current layout): TX window 8 × 223 B per session, packet queue ≤ 8 KB per session, reassembly 6 slots per peer allocated on demand under a global limit | ≈ 12–25 KB per session under load |
 | NAPT table ≈ 256 entries | ≈ 4 KB |
 | Data channel: topic table, last-value queue (bounded) | ≈ 4–8 KB |
 | Mosquitto broker: ≈ 9 KB running + ≈ 5 KB × local MQTT clients (e.g. 4) — measured | ≈ 29 KB |
@@ -149,7 +159,7 @@ Planned additions (estimates):
 - Web UI: password (PBKDF2-HMAC-SHA256, 2048 iterations, random salt), session cookie (`HttpOnly`, `SameSite=Strict`), 5 failed logins → 30 s lockout. Plain HTTP on the local AP.
 - First boot: random 10-character password for the AP and the web UI, shown on the OLED until changed (physical access only). It is never printed in the boot log; the serial console prints it only on the explicit `pass show` command, and `pass set` / `appass set` (or `tools/set_password.py`) set new passwords over USB (USB access = physical access, needed for boards without a working display). The generated password is created once and survives reboots; an own fixed first-boot password can be set for private builds in git-ignored `src/config_local.h` / `platformio_override.ini`.
 - Network key (32 bytes): generated or entered in the UI; revealing it requires the password again; otherwise only a 4-byte SHA-256 fingerprint is shown.
-- LoRa: end-to-end AES-128-GCM between client and server (relays do not hold keys). See [PROTOCOL.md](PROTOCOL.md).
+- LoRa (stage 4): payload AES-128-CCM end to end between client and server with session keys from an X25519 JOIN (Noise-NK-like: the server has a static key, the client checks its fingerprint); every frame carries a 4-byte hop tag from the network key so relays can filter without decrypting. Until stage 4 frames are not encrypted. See [PROTOCOL.md](PROTOCOL.md#keys-and-encryption-stage-4-decided).
 - Secrets are stored in NVS without flash encryption.
 
 ## Third-party material

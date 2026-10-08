@@ -1,144 +1,162 @@
 # Over-the-air protocol
 
-Protocol version: **1 (draft)**. Implemented: header, `BEACON`, `PING`, `PONG` (stage 2, see [Stage 2 frames](#stage-2-frames)). Still to come: the rest of the link layer in stages 3–4, the data channel in stage 5, relaying in a later stage. The fields for all of them are defined now so the frame format does not change when they land. Any incompatible change bumps the version.
+Protocol version: **2**. Implemented: frame format, `BEACON`, `PING`, `PONG` (stage 2), server polling, `JOIN`, selective-repeat transport with fragmentation, over-the-air profile change and the rescue channel (stage 3). Still to come: authentication and encryption (stage 4: the trailer fields exist and are zero), the data channel (stage 5), relaying (stage 12). Any incompatible change bumps the version; devices drop frames of another version.
+
+Version 2 replaced version 1 in stage 3 (`net_id` in the header, the hop tag trailer, AES-128-CCM instead of AES-GCM). v1 and v2 devices do not understand each other.
 
 ## PHY
 
-- LoRa, **explicit header** (implicit header is never used), payload CRC on.
+- LoRa, **explicit header** (implicit header is never used), payload CRC on. Default sync word `0x37` (Meshtastic uses `0x2B`, LoRaWAN `0x34`), so most foreign traffic is already filtered by the radio.
 - SF 7–12 (SF6 is not used: it requires implicit header), BW 62.5–500 kHz, CR 4/5–4/8.
 - Maximum PHY payload: 255 bytes. The frame length comes from the LoRa header, so the frame has no length field.
-- Integrity: LoRa payload CRC (per hop) + AES-GCM tag (end to end).
 
 ## Frame layout
 
 All multi-byte fields are big-endian.
 
-| Offset | Size | Field | AAD | Notes |
-|--------|------|-------|-----|-------|
-| 0 | 1 | `magic_ver` | yes | high nibble `0xA` (magic), low nibble protocol version |
-| 1 | 1 | `flags` | yes | see below |
-| 2 | 1 | `dst` | yes | 0 = server, 1..250 = slot, 0xFF = broadcast |
-| 3 | 1 | `src` | yes | same encoding |
-| 4 | 1 | `type` | yes | see below |
-| 5 | 2 | `seq` | yes | link sequence number (per peer and direction) |
-| 7 | 1 | `frag` | yes | high nibble: fragment index, low nibble: fragment count − 1 (up to 16) |
-| 8 | 4 | `ctr` | yes | nonce counter, unique per transmission by the originator; with `src` it is the packet id |
-| 12 | 1 | `route` | **no** | high nibble: `hop_limit` (set by originator, 0..15), low nibble: `hops` (incremented by each relay) |
-| 13 | 1 | `last_hop` | **no** | address of the device that transmitted this copy (originator or relay) |
-| 14 | 0 / 4 | `sack` | yes | present if `flags.SACK`: `ack_base` (2) + 16-bit bitmap (2) |
-| … | ≤ 229 | `payload` | — | encrypted |
-| end | 12 | `tag` | — | AES-GCM tag (96 bit) |
+```
+header (16) [+ SACK (4)] + payload [+ AEAD tag (8) if ENC] + hop tag (4)
+```
 
-Overhead: 14 B header + 12 B tag = 26 B; up to **229 B** of payload per frame (225 B with `sack`).
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 1 | `magic_ver` | high nibble `0xA` (magic), low nibble protocol version (2) |
+| 1 | 1 | `flags` | see below |
+| 2 | 2 | `net_id` | public 16-bit id of the network key: first 2 bytes of HMAC-SHA256(network key, `"lora-inet net-id v2"`); 0 while no key is set |
+| 4 | 1 | `dst` | 0 = server, 1..250 = slot, 0xFE = unregistered client, 0xFF = broadcast |
+| 5 | 1 | `src` | same encoding |
+| 6 | 1 | `type` | see below |
+| 7 | 2 | `seq` | link sequence number (per session and direction); for stage-2 frames a per-device counter |
+| 9 | 1 | `frag` | high nibble: fragment index, low nibble: fragment count − 1 (up to 16) |
+| 10 | 4 | `ctr` | per-device frame counter, never repeats within a session key (CCM nonce, duplicate cache key with `src`) |
+| 14 | 1 | `route` | high nibble `hop_limit` (0..15), low nibble `hops`; the only byte a relay changes |
+| 15 | 1 | `last_hop` | address of the device that transmitted this copy |
+| 16 | 0 / 4 | `sack` | present if `flags.SACK`: `ack_base` (2) + 16-bit bitmap (2) |
+| … | ≤ 223 | `payload` | |
+| end − 12 | 0 / 8 | AEAD tag | AES-128-CCM tag, present if `flags.ENC` (stage 4) |
+| end − 4 | 4 | hop tag | truncated AES-CMAC with a key derived from the network key (stage 4; zeros until then) |
 
-`route` and `last_hop` are the only fields a relay changes. They are excluded from the AAD (bytes 0–11 and `sack`), so the GCM tag stays valid after forwarding. Consequence: they are not authenticated. A forged value can only mislead path bookkeeping (it cannot change content or cause delivery of forged data); the server cross-checks `last_hop` against the registered path.
+Budget of the largest data frame: 16 + 4 (SACK) + **223** (payload) + 8 + 4 = 255 B. The transport splits packets into 223-byte fragments (up to 16, i.e. 3568 B per packet).
+
+Filters on receive, cheapest first: radio CRC and explicit header → magic and version (`rx_foreign`, `rx_version`) → length incl. trailer (`rx_short`) → `net_id` equal to our own (`rx_other_net`) → (stage 4) hop tag → AEAD tag and replay window.
 
 ### Flags
 
 | Bit | Name | Meaning |
 |-----|------|---------|
-| 0 | `ACKREQ` | sender wants an acknowledgement |
+| 0 | `ACKREQ` | data frame of the reliable transport (acknowledged via SACK) |
 | 1 | `SACK` | `sack` field present |
-| 2 | `FRAG` | payload is a fragment of a larger packet |
-| 3 | `ENC` | payload encrypted (always set after JOIN) |
-| 4–5 | `PRIO` | priority class: 3 = command, 2 = telemetry, 1 = interactive tunnel (DNS, ICMP, TCP SYN, bare ACK), 0 = bulk tunnel |
+| 2 | `FRAG` | reserved (fragmentation is signalled by `frag` ≠ 0) |
+| 3 | `ENC` | payload encrypted, AEAD tag present (stage 4) |
+| 4–5 | `PRIO` | priority class: 3 = command / control, 2 = telemetry, 1 = interactive tunnel (DNS, ICMP, TCP SYN, bare ACK), 0 = bulk tunnel |
 | 6 | `RELAY_OK` | relays may forward this frame |
-| 7 | `EOT` | end of turn: sender yields the channel |
-
-Queues are served strictly by `PRIO`, highest first: a command never waits behind tunnel traffic. A transmission in progress is not interrupted (a 255 B frame on FAST is ~100 ms).
+| 7 | `EOT` | end of turn: the sender yields the channel |
 
 ### Types
 
 | Value | Name | Notes |
 |-------|------|-------|
-| 0x01 | `DATA_IP` | IP packet (or fragment) of the tunnel |
-| 0x02 | `POLL` | server grant: max frames / max time for the client's turn |
-| 0x03 | `ACK` | standalone acknowledgement |
-| 0x10 | `JOIN_REQ` | client → server: MAC, nonce, services |
-| 0x11 | `JOIN_RESP` | server → client: slot, nonce, path, poll schedule |
-| 0x20 | `PING` | link test |
+| 0x01 | `DATA_IP` | IP packet (or fragment) of the tunnel (stage 8) |
+| 0x02 | `POLL` | server → client: grant for the client's turn |
+| 0x03 | `ACK` | client → server: answer without data |
+| 0x10 | `JOIN_REQ` | client → server |
+| 0x11 | `JOIN_RESP` | server → client |
+| 0x20 | `PING` | link test, coverage survey |
 | 0x21 | `PONG` | |
-| 0x30 | `PROFILE_PROP` | radio profile change proposal |
-| 0x31 | `PROFILE_ACK` | |
-| 0x40 | `BEACON` | presence of every device (neighbour list); from stage 3 the server also sends it on the RANGE-safe profile |
-| 0x50 | `DIAG` | counters / health |
-| 0x60 | `PUB` | data channel: one or more topic publications |
-| 0x61 | `PUB_ACK` | data channel: delivery result of a command |
-| 0x62 | `TOPIC_REG` | data channel: register topic name ↔ topic id |
-| 0x63 | `TOPIC_REGACK` | |
+| 0x30 | `PROFILE_PROP` | server → clients: radio profile change at an agreed time |
+| 0x40 | `BEACON` | presence of every device; rescue BEACON with profile parameters |
+| 0x50 | `DIAG` | counters / health (later) |
+| 0x60–0x63 | `PUB`, `PUB_ACK`, `TOPIC_REG`, `TOPIC_REGACK` | data channel (stage 5) |
+| 0x70 | `TEST` | bulk transfer test payload |
 
-## Stage 2 frames
+## Stage 2 frames (neighbours, link test, survey)
 
-Until JOIN exists (stage 4) devices have no slot and frames are **not encrypted** (`ENC` = 0, no tag). The header is the full v1 header: `dst` = 0xFF, `src` = 0x00 for a SERVER and 0xFE (unregistered) for a CLIENT, `seq` and `ctr` count every frame of the sender (`seq` starts at a random value), `frag` = 0, `hop_limit` = `hops` = 0, `last_hop` = `src`, `PRIO` = 2. Device IDs travel in the payload. Once a network key is set (stage 4), unencrypted frames other than `BEACON` will be rejected.
+`BEACON`, `PING` and `PONG` use the full header with `dst` = 0xFF, `src` = 0x00 (SERVER) or 0xFE (CLIENT), `frag` = 0, `hop_limit` = `hops` = 0, `last_hop` = `src`, `PRIO` = 2. Device IDs travel in the payload.
 
 | Frame | Payload (big-endian) |
 |-------|----------------------|
-| `BEACON` | `mac[6]` · `role` (1) · `flags` (1, bit 0 = relay enabled) · `name` (0–16 ASCII) |
-| `PING` | `from[6]` · `to[6]` (zeros = anyone) · `rtt_ms` (2, last RTT the sender measured to `to`, 0xFFFF = none) · `rssi` (2, signed: how the sender hears `to`, 0x7FFF = none) · `snr_q4` (1, signed, 0.25 dB, 0x7F = none) · `loss_pct` (1, 0xFF = none) · padding up to the requested frame size |
-| `PONG` | `from[6]` · `to[6]` · `echo_seq` (2, `seq` of the PING) · `rssi` (2, how the PING was received) · `snr_q4` (1) · padding to the size of the PING |
+| `BEACON` | `mac[6]` · `role` (1) · `flags` (1: bit 0 relay enabled, bit 1 boot id follows, bit 2 profile follows) · [`boot_id` (2)] · [`profile` (1) `freq_hz` (4) `sf` (1) `bw` (1) `cr` (1) `preamble` (2) `sync` (1)] · `name` (0–16 ASCII) |
+| `PING` | `from[6]` · `to[6]` (zeros = anyone) · `rtt_ms` (2, 0xFFFF = none) · `rssi` (2, signed, how the sender hears `to`, 0x7FFF = none) · `snr_q4` (1, signed, 0.25 dB, 0x7F = none) · `loss_pct` (1, 0xFF = none) · padding up to the requested frame size |
+| `PONG` | `from[6]` · `to[6]` · `echo_seq` (2) · `rssi` (2, how the PING was received) · `snr_q4` (1) · padding to the size of the PING |
 
 Rules:
 
-- A device answers a `PING` addressed to it (or to zeros) with a `PONG` of the **same frame size** after 3 ms (TX→RX turnaround of the pinger), so a link test loads both directions equally.
-- RTT is measured from queuing the `PING` to receiving the `PONG`; it includes both airtimes.
-- A `PING` without `PONG` within 2 × airtime + 300 ms counts as lost (window of the last 32 per neighbour).
-- Receiving a `PING` keeps the device quiet (no own `BEACON` or keepalive) for 2 s + 3 × airtime, so a running exchange is not hit by its own frames.
-- `BEACON` every 30 s ±20 % (configurable, 0 = off); a SERVER sends a keepalive `PING` to each online CLIENT every 10 s (configurable). Both stop while the device runs a link test. Airtime caps raise the intervals on slow profiles: `BEACON` ≤ 1 %, keepalive PING+PONG ≤ 2 % (FAST: 2 s / 2 s minimum, BALANCED ≈ 7 s / 7 s, RANGE 46 s / 46 s).
-- A neighbour is online if heard within max(15 s, 3 × ping interval, 3 × beacon interval); entries expire after 10 min. Sequence gaps (≤ 200) count as lost frames of that neighbour.
-- Frames with another magic (other LoRa users with the same sync word) or another version are counted and dropped; frames sent without a payload CRC are dropped by the radio layer.
+- A `PING` addressed to the device (or to zeros) is answered with a `PONG` of the **same on-air size** 3 ms later. A requested link-test frame size is the on-air size (38–255 B, hop tag included).
+- A `PING` without `PONG` within 2 × airtime + 300 ms counts as lost (window of the last 32 per neighbour). Receiving a `PING` keeps the device quiet (no own `BEACON`) for 2 s + 3 × airtime.
+- `BEACON` every 30 s ±20 % (configurable, 0 = off), at most 1 % airtime. A joined CLIENT does not send `BEACON`s (the server knows it from polling).
+- Coverage survey: a minimum-size `PING` (38 B on air) from the CLIENT every ≥ 3 s (≤ 10 % airtime); the `PONG` carries how the server heard the `PING`, so both directions are measured. Suppressed on the rescue channel.
 
-Medium access in stage 2 is listen-before-talk only (wait while a preamble/header is being received, max 1 s). Collisions between one device's `BEACON`/keepalive and the other's test exchange are still possible and show as occasional single losses; the server-polled access of stage 3 removes them.
+## Medium access (stage 3)
 
-### Coverage survey
+The server is the master. Turn for client *k*:
 
-Uses the stage-2 `PING`/`PONG` unchanged: a 32-byte `PING` from the CLIENT (`to` = server, or zeros if the server was not heard recently), the server's `PONG` carries how it received the `PING` (`rssi`, `snr_q4`), so both directions are measured. No new fields; protocol version stays 1.
+1. Server sends up to 8 data frames (`ACKREQ`, its SACK piggybacked), then a `POLL` with the grant.
+2. After 3 ms the client answers with up to `max_frames` data frames within `max_ms` (the last one carries `EOT`), or with one `ACK` (`EOT`).
+3. The server ends the turn on `EOT`, at the deadline (POLL end + grant + ACK airtime + 150 ms), or **early**: if no preamble is detected within 3 ms + (preamble + 12) symbols + 60 ms after the POLL actually left the radio.
 
-## Addressing and registration
+An answer counts for the turn only when it arrives after the server's own frames have left the radio (a late answer to the previous turn is counted as `stale`, its SACK and data are still used).
 
-- Device identity: base eFuse MAC (6 bytes, not a secret).
-- The client sends `JOIN_REQ` with its full MAC, a random nonce `Nc` and its services (Tunnel / Data). The MAC and nonce are carried in the clear but authenticated (key derived from the PSK), so relays can read them.
-- The server checks the allowlist and assigns a 1-byte slot. The slot ↔ MAC table lives **only on the server** (NVS), so a slot is stable across reboots. Relays never assign or rewrite addresses.
-- If the `JOIN_REQ` arrived through a relay (`hops > 0`), the server stores the path "client N via relay R" (`last_hop`) and returns it in `JOIN_RESP`. Registration through a relay works the same way as direct registration.
+| Frame | Payload |
+|-------|---------|
+| `POLL` (10) | `max_frames` (1) · `max_ms` (2) · `rssi` (2, how the server hears the client, 0x7FFF = none) · `snr_q4` (1) · `boot_id` (2) · `idle_max` (2, × 100 ms: the server's poll interval for this client) |
+| `ACK` (6) | `rssi` (2, how the client hears the server) · `snr_q4` (1) · `idle_max` (2, × 100 ms: the client's own minimum poll interval) · `flags` (1, bit 0 = down to its airtime reserve) |
 
-## Keys and nonces
+Scheduling:
 
-- Network key (PSK, 32 bytes) is configured on every device.
-- Session keys: `K_c2s`, `K_s2c` = HKDF-SHA256(PSK, `Nc ‖ Ns ‖ MAC`). Every JOIN produces fresh keys, so counters restart at 0 without persisting anything.
-- Nonce (12 bytes): `dir (1) ‖ slot (1) ‖ 0x0000 ‖ ctr (4) ‖ 0x00000000`.
-- Encryption is **end to end** between client and server. A relay has no session key and never decrypts the payload.
-- Replay protection: 64-entry sliding window over `ctr`; re-JOIN when `ctr` ≥ 2³¹. The same window drops duplicates delivered via several paths.
+- Round robin over sessions; a client with traffic is polled again right away, an idle one at an interval doubling from 200 ms up to `idle_max`.
+- `idle_max` = max(1 s, (POLL + ACK airtime) / 5 %, and with a duty-cycle limit (POLL + ACK airtime) × 4 / budget share), the stricter of server and client. FAST without limit: 1 s; FAST with 1 %: 13.2 s.
+- Unanswered turn: if frames were in flight, the next turn is a bare `POLL` (probe) to fetch the SACK; an idle `POLL` is repeated after 0.5 s. 8 unanswered turns in a row → client offline, polled every 2 s; session dropped after 120 s offline.
+- The client considers the server lost after max(15 s, 4 × `idle_max`) without a `POLL`.
+- `boot_id` (random per boot) in `POLL`/`BEACON`: a changed value makes the client re-join (server restarted).
 
-## Reliability
+### Duty-cycle limit
 
-- Selective repeat, window 8 frames, SACK piggybacked on data frames.
-- Up to 3 retransmissions (4 for `PRIO` ≥ 2); frames older than 2 × SRTT are dropped (TCP recovers).
-- Reassembly: 2 slots per peer, 4 KB limit, timeout max(3 × RTT, 2 s); duplicates dropped by `seq`.
+With a limit (10 % or 1 % per sliding hour) both sides keep 1/10 of the budget as a reserve for `POLL`/`ACK`/`BEACON`. Data frames stop at the reserve; a new packet is started only if all its fragments fit, a started packet may finish into the reserve. A client low on airtime sets the ACK flag and is polled at idle rate. A turn the server cannot afford is postponed (`duty waits`), not counted as missed. Rescue BEACONs use at most 1/10 of the budget. Result: the link slows down but does not break (TESTPLAN T3-9, T3-10).
 
-## Medium access
+## Reliable transport (stage 3)
 
-The server is the master: it sends to client *k* (data or `POLL`) with a grant (max frames / max time); the client answers with up to that many frames, the last one with `EOT`. Idle clients are polled every 0.2–2 s (adaptive). For a client registered via a relay the server reserves the relay's forwarding time in the same turn (the slot is about twice as long per hop).
+- Selective repeat per session and direction, window 8 frames, 16-bit SACK bitmap (frames beyond the bitmap are not sent).
+- Retries: 6 (8 for `PRIO` ≥ 2), counted only for turns that brought feedback; an unanswered turn does not consume a retry. Age limit 10 s (60 s for `PRIO` ≥ 2), counted from the first transmission.
+- Packet queue per session: 8 packets / 8 KB, served strictly by `PRIO`.
+- Fragmentation: up to 16 × 223 B; packet id = `seq` of fragment 0 = `seq` − index.
+- Reassembly: 6 slots per peer (an 8-frame window can span parts of 5 packets), global memory limit, timeout max(15 s, 3 × poll interval) since the last fragment; when all slots are busy, the least recently active one is evicted.
 
-## Profile change
+## Registration (stage 3; authentication in stage 4)
 
-`PROFILE_PROP` (profile, parameters, switch time) → `PROFILE_ACK`; both sides switch at the agreed time. If no valid frame arrives within 5 s, both fall back to the last working profile, then to the RANGE-safe profile. The server sends periodic `BEACON`s on the RANGE-safe profile so a lost client can find it.
+| Frame | Payload |
+|-------|---------|
+| `JOIN_REQ` (17 + name) | `mac[6]` · `nonce[8]` · `services` (1: bit 0 tunnel, bit 1 data) · `first_seq` (2, the client's first data seq) · `name` (0–16) |
+| `JOIN_RESP` (25) | `client_mac[6]` · `server_mac[6]` · `nonce[8]` (echo) · `slot` (1) · `boot_id` (2) · `first_seq` (2, the server's first data seq) |
 
-## Relaying *(later stage)*
+- A searching client sends `JOIN_REQ` after hearing the server (any frame), with 30–300 ms random delay; retries every 2–5 s **repeat the nonce and `first_seq`**, so the server answers a repeated request without resetting a session it may already use. A new attempt (after losing the server or a reboot) uses a new nonce and resets the session.
+- The server assigns a 1-byte slot; slot ↔ MAC table (16 entries) is kept in NVS, so a client gets the same slot after reboots.
+- Searching: the client listens on its profile for max(45 s, 3 × BEACON interval + 5 s), then on the **rescue channel** for 70 s, then again on its profile.
 
-No automatic mesh routing. A device with **Relay** enabled (any role, or the RELAY-ONLY role) forwards a frame only if **all** hold:
+## Profile change (stage 3)
 
-1. `flags.RELAY_OK` is set;
-2. `hops < hop_limit` (default `hop_limit` = 2, configurable 1..15);
-3. `src` or `dst` belongs to the relay's **Favorites** (device IDs; the relay learns slot ↔ MAC from `JOIN_REQ`/`JOIN_RESP` it overhears or from a server push);
-4. `(src, ctr)` is not in the duplicate cache (32 entries, 10 s);
-5. `src` is not the relay itself.
+- `PROFILE_PROP` (13): `profile` (1) · `freq_hz` (4) · `sf` (1) · `bw` (1) · `cr` (1) · `preamble` (2) · `sync` (1) · `switch_in_ms` (2).
+- The server queues it with `PRIO` 3 to every session, rewrites `switch_in_ms` on each retransmission and switches at the agreed time (≥ 1.5 s and long enough for one exchange per client) whether or not every client acknowledged. Power and +20 dBm stay local to each device.
+- **Rescue channel**: RANGE preset (SF10/125 kHz) on 434.300 MHz, sync `0x37`. The server sends a rescue `BEACON` with its current profile there every 300 s, every 60 s while a client is offline or within 10 min after a profile change (within 1/10 of the airtime budget). A client that lost the server listens there and switches to the announced profile.
 
-When forwarding it increments `hops`, writes its own address into `last_hop` and retransmits after a random 0–20 ms backoff. Everything else (including the payload) is forwarded byte for byte.
+## Keys and encryption (stage 4, decided)
 
-The server sets `RELAY_OK` on downlink frames only for clients registered via a relay, and accounts for the extra airtime when scheduling. Relay statistics: forwarded, dropped (not in favorites / hop limit / duplicate), airtime used.
+- **Network key** (32 bytes, set in the web UI, "generate" button; never logged, not in the config export). From it (HKDF-SHA256 with labels): `K_hop` (hop tag), `K_join` (JOIN authentication), and the public `net_id`.
+- **Hop tag** (4 B): AES-CMAC(`K_hop`, header with `route` = 0 ‖ rest of the frame up to the tag) truncated to 32 bits. Every frame of the network carries it; a relay verifies it without any session key. Forgery chance 2⁻³² per attempt — enough for a forwarding decision; confidentiality does not depend on it.
+- **Server static key**: X25519 key pair generated at first boot, stored in NVS. The web UI of the SERVER shows its public key fingerprint for copying; the CLIENT has a field for it.
+- **JOIN** (Noise-NK-like): the client sends an ephemeral X25519 key; session keys = HKDF(DH(e_c, s_server) ‖ DH(e_c, e_server) ‖ nonces), the server answers with its ephemeral key. A device that only knows the network key (e.g. a relay) cannot impersonate the server. JOIN frames are authenticated with `K_join` (allowlist of client MACs on the server). Without a configured server fingerprint the client still joins but the web UI shows a prominent "server not verified" warning.
+- **Payload**: AES-128-CCM, 8-byte tag, separate keys per direction. CCM is chosen because tag truncation is defined by the standard (GCM loses security faster than proportionally with short tags); the ESP32 AES accelerator is used. AAD = header (`route` zeroed) + SACK.
+- **Nonce** (13 B): `direction` (1) ‖ `slot` (1) ‖ `boot_id` (2) ‖ 0 (5) ‖ `ctr` (4). `ctr` never repeats under one session key; after a reboot of either side only a new JOIN (new keys) is accepted. Replay window 64 frames over `ctr`; re-JOIN before `ctr` wraps.
+- For comparison: LoRaWAN encrypts with AES-CTR and authenticates with a separate 4-byte AES-CMAC MIC — the same idea as our hop tag, but there the MIC is the only integrity check; here the hop tag is for relays and the CCM tag protects the content end to end.
 
-### Throughput cost
+## Relaying (stage 12, planned)
 
-On one frequency every hop retransmits the same frame, so airtime per delivered frame is multiplied by (hops + 1). Upper bound of useful throughput relative to a direct link: **1 relay ≈ 1/2, 2 relays ≈ 1/3**; RTT grows by the same factor. In practice it is lower still: relays add turnaround time, devices that cannot hear each other (hidden nodes) collide, and a relay with a duty-cycle limit carries everyone's traffic.
+Modes (web, default **off**): off · favourites only (source or destination in the Favourites list) · whole network (same network key) · optional, separate switch: **public relay** for other networks running this firmware.
+
+Before forwarding, in this order: CRC/explicit header/length → magic and version, valid `type`, `hops < hop_limit` → `net_id` and hop tag (modes 2–3; mode 4 checks the format only) → duplicate cache (`src`, `ctr`, 64 entries, ~30 s) → mode filter → airtime budget. Meshtastic, LoRaWAN and noise never pass the magic/version check.
+
+A relay increments `hops`, writes `last_hop` and retransmits after a 0–20 ms random backoff; everything else is forwarded byte for byte (the hop tag excludes `route`). Airtime: a separate forwarding budget (default 30 % of the available airtime), priorities own traffic and favourites > own network > public, per-source rate limit, duty-cycle limit respected. Counters: forwarded per mode, dropped per reason (foreign protocol, bad hop tag, not a favourite, hop limit, duplicate, airtime budget, source limit); relay airtime is a separate line in the traffic statistics.
+
+Cost: on one frequency every hop retransmits the frame, so airtime per delivered frame is multiplied by (hops + 1): **1 relay ≈ 1/2, 2 relays ≈ 1/3** of a direct link, RTT grows by the same factor, hidden nodes lower it further.
 
 ## Data channel (MQTT ↔ LoRa) *(stage 5+)*
 
@@ -154,8 +172,8 @@ Independent of the IP tunnel; works on any profile including RANGE.
 | 1 | `len` | value length |
 | n | `value` | |
 
-Value formats: 0 = UTF-8 / raw bytes, 1 = bool, 2 = int32, 3 = float32, 4 = int16 fixed-point ×100, 5 = uint8 (e.g. battery %). A temperature like `21.37` costs 2 bytes instead of 5 as text plus the topic string.
+Value formats: 0 = UTF-8 / raw bytes, 1 = bool, 2 = int32, 3 = float32, 4 = int16 fixed-point ×100, 5 = uint8 (e.g. battery %).
 
 - **Telemetry**: QoS 0, `PRIO` = 2, sent on change with a numeric deadband, min/max interval (heartbeat) and duplicate suppression.
-- **Commands**: `PRIO` = 3, `ACKREQ`; the receiver returns `PUB_ACK` (topic id, result). The server publishes the result to a separate MQTT state topic so Home Assistant sees whether the command arrived.
+- **Commands**: `PRIO` = 3, acknowledged by `PUB_ACK` (topic id, result); the server publishes the result to a separate MQTT state topic.
 - **Offline queue**: last value per topic only, bounded size; flushed on reconnect with the `last-value` flag.

@@ -14,7 +14,7 @@ remote site:  sensors / phone ── Wi-Fi ── [CLIENT board] ~~~ LoRa 433 MH
 
 One firmware; the role (SERVER, CLIENT, later RELAY) and the services are chosen in the web UI. No Linux host is needed.
 
-> **Status: experimental.** Stage 1 (hardware bring-up, configuration, web UI) is in progress. There is no LoRa link yet. See [Roadmap](#roadmap).
+> **Status: experimental.** Stages 1–3 are done and bench-tested: configuration and web UI, LoRa link, coverage survey, reliable transport with server polling, JOIN and over-the-air profile changes. No encryption, data channel or IP tunnel yet. See [Roadmap](#roadmap).
 
 ## What to expect
 
@@ -26,7 +26,9 @@ LoRa is slow and half-duplex. **Calculated** airtime of one frame (SX1278, CR 4/
 | BALANCED | 8 / 250 kHz  | 6.25 kbit/s      | 354 ms      | 77 ms      |
 | RANGE    | 10 / 125 kHz | 0.98 kbit/s      | 2.30 s      | 0.53 s     |
 
-Design targets (**not measured yet**; results will go to [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)):
+Measured so far (stage 3, bench, FAST, application payload of the link test): **12.7 kbit/s** server → client and **13.3 kbit/s** client → server without loss; **9.9 / 8.8 kbit/s** with 20 % of frames lost in each direction (simulated), nothing lost end to end. The tunnel adds IP/TCP overhead. Details: [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md).
+
+Design targets (tunnel and relays **not measured yet**):
 
 | | Direct | Via 1 relay | Via 2 relays |
 |---|---|---|---|
@@ -193,7 +195,9 @@ The +20 dBm mode of the SX1278 is limited to 1 % duty cycle by its datasheet; th
 
 ## Limitations
 
-- Experimental firmware, stage 1: no LoRa link, no data channel, no tunnel yet.
+- Experimental firmware: LoRa link and reliable transport work; no encryption (stage 4), data channel or tunnel yet. Until stage 4 anyone with a LoRa receiver can read and inject frames.
+- With a duty-cycle limit (e.g. 1 % = 36 s of airtime per hour) the link slows down to what the budget allows (FAST: roughly 70 KB per hour) but stays connected.
+- microSD is always optional: every function works without a card (internal flash with smaller limits); the card only adds space and detail.
 - Half-duplex radio: uplink and downlink share airtime; ping grows under load. Each relay hop cuts throughput further (see above).
 - First HTTPS connection to a new host takes several seconds (TLS handshake is 3–6 KB).
 - Phones generate background traffic; the CLIENT will mark its Wi-Fi as metered.
@@ -202,28 +206,33 @@ The +20 dBm mode of the SX1278 is limited to 1 % duty cycle by its datasheet; th
 
 ## Roadmap
 
-Proposed order (data channel before the IP tunnel: simpler and immediately useful; OTA before boards are installed remotely).
+Proposed order (data channel before the IP tunnel: simpler and immediately useful; OTA before boards are installed remotely). Every stage is also checked **without a microSD card**.
 
 | # | Stage | Status |
 |---|-------|--------|
 | 1 | Hardware, NVS config, role, failsafe AP, web UI, OLED, factory reset, access protection | done |
-| 2 | LoRa link: PING/PONG, RSSI/SNR/RTT/loss, neighbour list, duty-cycle limiter, antenna gate | **done (bench-tested)** |
-| 2a | Coverage survey: big-font display, two-way RSSI/SNR, journal on microSD / flash, map tool | **done** |
-| 3 | Reliable transport: priority queues, seq, selective ACK, window, fragmentation | planned |
-| 4 | Encryption (AES-128-GCM, HKDF session keys), JOIN, client allowlist | planned |
+| 2 | LoRa link: PING/PONG, RSSI/SNR/RTT/loss, neighbour list, duty-cycle limiter, antenna gate | done (bench-tested) |
+| 2a | Coverage survey: big-font display, two-way RSSI/SNR, journal on microSD / flash, map tool | done |
+| 3 | Reliable transport: server polling, JOIN, selective ACK, window, fragmentation, over-the-air profile change, rescue channel, duty-cycle aware access; protocol v2 | **done (bench-tested)** |
+| 3b | Traffic accounting base: per client bytes/packets/airtime by type, hourly/daily/monthly buckets in LittleFS, JSON API ([docs/API.md](docs/API.md)); new partition table with OTA slots and coredump | next |
+| 3c | OLED language en/ru (Cyrillic only where needed) | planned |
+| 4 | Encryption: AES-128-CCM payload, network hop tag, X25519 JOIN with server key fingerprint, client allowlist | planned |
 | 5 | Data channel, SERVER side: MQTT client, availability and link metrics, HA discovery | planned |
 | 6 | OTA firmware update | planned |
 | 7 | Data channel, CLIENT side: local broker, topic whitelists and ids, deadband, commands with ACK, on-board sensors (I²C/GPIO) | planned |
-| 8 | CLIENT access point DHCP/DNS + IP tunnel (ICMP, then NAPT) | planned |
+| 7a | Telegram bot on the SERVER: status, traffic per client, notifications (client lost/back, limits, reboot, daily summary) | planned |
+| 8 | CLIENT access point DHCP/DNS + IP tunnel (ICMP, then NAPT); traffic per Wi-Fi device | planned |
 | 9 | DNS cache, UDP, TCP, HTTP, HTTPS; connectivity-check handling | planned |
 | 10 | Built-in speed test, diagnostics | planned |
 | 11 | AUTO radio profile | planned |
-| 12 | Relays (favorites, hop limit) and RELAY-ONLY low-power role | planned |
+| 12 | Relays: modes off / favourites / whole network / public, hop-tag check, forwarding budget; RELAY-ONLY low-power role | planned |
+| 13 | Android app (Kotlin, `android/`): survey with phone GPS and the screen off, board status and basic settings over the same HTTP API, APK in GitHub Releases | planned |
 
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — services, layers, tasks, RAM budget
-- [docs/PROTOCOL.md](docs/PROTOCOL.md) — over-the-air frame format, relaying, data channel
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) — over-the-air frame format (v2), polling, JOIN, profile change, keys, relaying, data channel
+- [docs/API.md](docs/API.md) — HTTP API of the board (JSON, versioned)
 - [docs/HARDWARE.md](docs/HARDWARE.md) — board, pins, revisions
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measured results
 - [docs/TESTPLAN.md](docs/TESTPLAN.md) — host tests, config migration rules, OTA rollback, access-protection checks
