@@ -150,6 +150,26 @@ static void test_v4(void)
     CHECK(out.setup_done && strcmp(out.name, "home-gw") == 0 && out.ap_mgmt_off);
     CHECK(!out.antenna_ok);                         // TX needs a fresh confirmation
     CHECK(out.ping_interval_s == CFG_PING_INTERVAL_DEFAULT && out.beacon_interval_s == CFG_BEACON_INTERVAL_DEFAULT);
+    CHECK(!out.survey_on && out.survey_interval_s == CFG_SURVEY_INTERVAL_DEFAULT);
+}
+
+static void test_v5(void)
+{
+    printf("v5 -> current\n");
+    cfg_v5_t v5;
+    memset(&v5, 0, sizeof(v5));
+    FILL_COMMON(v5);
+    v5.setup_done = true;
+    strcpy(v5.name, "dacha");
+    v5.antenna_ok = true;
+    v5.ping_interval_s = 20;
+    v5.beacon_interval_s = 60;
+    size_t len = make_blob(s_buf, 5, &v5, sizeof(v5));
+    app_config_t out;
+    CHECK(config_decode(s_buf, len, &out, NULL) == CFG_DECODE_MIGRATED);
+    check_common(&out);
+    CHECK(out.antenna_ok && out.ping_interval_s == 20 && out.beacon_interval_s == 60);   // kept
+    CHECK(!out.survey_on && out.survey_interval_s == CFG_SURVEY_INTERVAL_DEFAULT);
 }
 
 static void test_current_roundtrip(void)
@@ -164,6 +184,8 @@ static void test_current_roundtrip(void)
     in.antenna_ok = true;
     in.ping_interval_s = 5;
     in.beacon_interval_s = 60;
+    in.survey_on = true;
+    in.survey_interval_s = 7;
     size_t len = config_encode(&in, s_buf, sizeof(s_buf));
     CHECK(len == config_blob_size());
     app_config_t out;
@@ -208,6 +230,7 @@ int main(void)
     test_v2();
     test_v3();
     test_v4();
+    test_v5();
     test_current_roundtrip();
     test_invalid();
     printf(s_failed ? "FAILED: %d check(s)\n" : "all config migration tests passed\n", s_failed);

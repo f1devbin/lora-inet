@@ -8,7 +8,7 @@
 #include "app/config.h"
 
 #define CFG_MAGIC               0x4C474346u   // "LGCF"
-#define CFG_VERSION_CURRENT     5
+#define CFG_VERSION_CURRENT     6
 
 typedef struct {
     uint32_t magic;

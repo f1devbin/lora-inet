@@ -104,6 +104,8 @@ static void set_defaults(app_config_t *c)
     c->antenna_ok        = false;   // TX stays off until the user confirms the antenna
     c->ping_interval_s   = CFG_PING_INTERVAL_DEFAULT;
     c->beacon_interval_s = CFG_BEACON_INTERVAL_DEFAULT;
+    c->survey_on         = false;
+    c->survey_interval_s = CFG_SURVEY_INTERVAL_DEFAULT;
 }
 
 // ---------------------------------------------------------------- core keys

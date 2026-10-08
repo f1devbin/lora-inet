@@ -7,9 +7,10 @@
 
 // Guard: the current struct must match the frozen copy of the current version.
 // If this fails, app_config_t was changed without adding a new config version.
-_Static_assert(sizeof(app_config_t) == sizeof(cfg_v5_t), "app_config_t changed: add config version + migration");
-_Static_assert(offsetof(app_config_t, beacon_interval_s) == offsetof(cfg_v5_t, beacon_interval_s),
-               "app_config_t layout differs from cfg_v5_t");
+_Static_assert(sizeof(app_config_t) == sizeof(cfg_v6_t), "app_config_t changed: add config version + migration");
+_Static_assert(offsetof(app_config_t, survey_interval_s) == offsetof(cfg_v6_t, survey_interval_s),
+               "app_config_t layout differs from cfg_v6_t");
+_Static_assert(offsetof(cfg_v6_t, beacon_interval_s) == offsetof(cfg_v5_t, beacon_interval_s), "v5 must be a prefix of v6");
 _Static_assert(offsetof(cfg_v4_t, name) == offsetof(cfg_v3_t, name), "v3 must be a prefix of v4");
 _Static_assert(offsetof(cfg_v5_t, ap_mgmt_off) == offsetof(cfg_v4_t, ap_mgmt_off), "v4 must be a prefix of v5");
 _Static_assert(sizeof(lora_params_t) == sizeof(cfg_lora_v1_t), "lora_params_t changed: add config version + migration");
@@ -68,13 +69,30 @@ static void migrate_v3_to_v4(const cfg_v3_t *in, cfg_v4_t *out)
     out->ap_mgmt_off = false;       // management AP stays on
 }
 
-static void migrate_v4_to_v5(const cfg_v4_t *in, app_config_t *out)
+static void migrate_v4_to_v5(const cfg_v4_t *in, cfg_v5_t *out)
 {
     memset(out, 0, sizeof(*out));
     memcpy(out, in, offsetof(cfg_v4_t, ap_mgmt_off) + sizeof(in->ap_mgmt_off));   // v4 is a prefix of v5
     out->antenna_ok = false;        // TX only after the user confirms the antenna
     out->ping_interval_s = CFG_PING_INTERVAL_DEFAULT;
     out->beacon_interval_s = CFG_BEACON_INTERVAL_DEFAULT;
+}
+
+static void migrate_v5_to_v6(const cfg_v5_t *in, app_config_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    memcpy(out, in, offsetof(cfg_v5_t, beacon_interval_s) + sizeof(in->beacon_interval_s));   // prefix
+    out->survey_on = false;
+    out->survey_interval_s = CFG_SURVEY_INTERVAL_DEFAULT;
+}
+
+// v4 -> current
+static void migrate_from_v4(const cfg_v4_t *in, app_config_t *out)
+{
+    cfg_v5_t v5;
+    migrate_v4_to_v5(in, &v5);
+    migrate_v5_to_v6(&v5, out);
+    memset(&v5, 0, sizeof(v5));
 }
 
 cfg_decode_result_t config_decode(const uint8_t *blob, size_t len, app_config_t *out, uint16_t *version_found)
@@ -112,7 +130,7 @@ cfg_decode_result_t config_decode(const uint8_t *blob, size_t len, app_config_t 
         migrate_v1_to_v2(&v1, &v2);
         migrate_v2_to_v3(&v2, &v3);
         migrate_v3_to_v4(&v3, &v4);
-        migrate_v4_to_v5(&v4, out);
+        migrate_from_v4(&v4, out);
         memset(&v1, 0, sizeof(v1));
         memset(&v2, 0, sizeof(v2));
         memset(&v3, 0, sizeof(v3));
@@ -129,7 +147,7 @@ cfg_decode_result_t config_decode(const uint8_t *blob, size_t len, app_config_t 
         memcpy(&v2, body, sizeof(v2));
         migrate_v2_to_v3(&v2, &v3);
         migrate_v3_to_v4(&v3, &v4);
-        migrate_v4_to_v5(&v4, out);
+        migrate_from_v4(&v4, out);
         memset(&v2, 0, sizeof(v2));
         memset(&v3, 0, sizeof(v3));
         memset(&v4, 0, sizeof(v4));
@@ -143,7 +161,7 @@ cfg_decode_result_t config_decode(const uint8_t *blob, size_t len, app_config_t 
         cfg_v4_t v4;
         memcpy(&v3, body, sizeof(v3));
         migrate_v3_to_v4(&v3, &v4);
-        migrate_v4_to_v5(&v4, out);
+        migrate_from_v4(&v4, out);
         memset(&v3, 0, sizeof(v3));
         memset(&v4, 0, sizeof(v4));
         return CFG_DECODE_MIGRATED;
@@ -154,8 +172,18 @@ cfg_decode_result_t config_decode(const uint8_t *blob, size_t len, app_config_t 
             return CFG_DECODE_INVALID;
         }
         memcpy(&v4, body, sizeof(v4));
-        migrate_v4_to_v5(&v4, out);
+        migrate_from_v4(&v4, out);
         memset(&v4, 0, sizeof(v4));
+        return CFG_DECODE_MIGRATED;
+    }
+    case 5: {
+        cfg_v5_t v5;
+        if (body_len != sizeof(v5)) {
+            return CFG_DECODE_INVALID;
+        }
+        memcpy(&v5, body, sizeof(v5));
+        migrate_v5_to_v6(&v5, out);
+        memset(&v5, 0, sizeof(v5));
         return CFG_DECODE_MIGRATED;
     }
     case CFG_VERSION_CURRENT:

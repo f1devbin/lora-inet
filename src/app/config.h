@@ -29,6 +29,7 @@ typedef enum {
 #define CFG_HOP_LIMIT_DEFAULT 2
 #define CFG_PING_INTERVAL_DEFAULT   10
 #define CFG_BEACON_INTERVAL_DEFAULT 30
+#define CFG_SURVEY_INTERVAL_DEFAULT 3
 
 typedef struct {
     uint8_t  role;                        // device_role_t
@@ -79,6 +80,10 @@ typedef struct {
     bool     antenna_ok;                  // user confirmed an antenna is connected: no TX before that
     uint8_t  ping_interval_s;             // SERVER keepalive PING per peer, 0 = off
     uint8_t  beacon_interval_s;           // presence BEACON, 0 = off
+
+    // v6
+    bool     survey_on;                   // coverage survey mode (CLIENT pings, SERVER lists clients)
+    uint8_t  survey_interval_s;           // CLIENT survey PING interval (raised on slow profiles)
 } app_config_t;
 // Layout changes require a new config version and a migration: see app/config_layouts.h.
 
