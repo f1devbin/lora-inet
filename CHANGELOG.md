@@ -13,8 +13,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Duty-cycle aware access: idle polling within 1/4 of the budget, data stops at a 10 % reserve, whole packets only, client reports its limit in ACK.
 - HTTP API version 1: `"api": 1` in every JSON object response and the WebSocket status, `X-API-Version` header; reference in `docs/API.md`.
 - Console: `link show`, `lora bulk`, `lora drop` (test), `radio duty off|10|1`; MAC state in the status JSON. `tools/bench_bulk.sh`.
+- `tools/survey_dump.py`: survey ring from a raw flash dump to CSV; `tools/migrate_partitions.sh`.
 
 ### Changed
+- **Partition table B**: OTA slots 2 × 1856 KB, NVS 40 KB, survey ring 40 KB (1280 records) before the app slots, coredump 64 KB, `stats` LittleFS 192 KB. Boards with table A: `tools/migrate_partitions.sh` (settings preserved). Core dumps to flash enabled.
+- `tools/flash.sh` takes the otadata / app offsets from `partitions.csv`.
 - Radio changes from web and console go through the link layer: with joined clients a shared parameter change is negotiated over the air.
 - Keepalive PINGs replaced by polling; joined clients do not send BEACONs.
 - Crypto plan: AES-128-CCM (8-byte tag) + hop tag + X25519 JOIN instead of AES-128-GCM.

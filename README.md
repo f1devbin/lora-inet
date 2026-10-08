@@ -86,6 +86,10 @@ The management access point stays on in every role. On a SERVER it can be switch
 
 The generated password is created once (first start or factory reset) and stored in NVS; reboots and firmware updates do not change it (settings are migrated between firmware versions, never reset). Passwords you set (web UI or USB) are stored permanently. For your own builds you can replace the random first-boot password with a fixed one in `src/config_local.h` (template `src/config_local.example.h`) or `platformio_override.ini` — both are git-ignored. It applies when a device starts with empty config (install with `--erase`, or after a factory reset).
 
+### Boards flashed with 0.4.0 or older
+
+Partition table B (two 1.8 MB OTA slots, coredump, statistics) replaced table A after 0.4.0-stage3. A board with table A keeps its settings only if it is migrated with `tools/migrate_partitions.sh <port> <full-backup.bin>` (make the backup with `esptool read-flash 0 ALL`, export the survey journal with `tools/survey_dump.py <backup> --layout a`). Plain `tools/flash.sh` on a table-A board would leave old data inside the enlarged NVS, and the firmware would then erase the NVS. Details: [docs/HARDWARE.md](docs/HARDWARE.md#flash-layout).
+
 ## Recovery
 
 Dangerous changes — role, AP name/password/channel, turning the management AP off, radio parameters, the first-setup wizard — are applied **with automatic rollback**: unless you press **Confirm** (web banner, or `config confirm` over USB) within the chosen time (default 5 min), the device restores the last known good settings and reboots. The countdown is shown on the OLED (`CONFIRM m:ss`) and in the web UI. Router credentials are tested before saving and are never stored if the connection fails.
@@ -164,7 +168,7 @@ Walk around with the CLIENT board on a battery and see the link to the SERVER on
 **Journal**
 
 - **microSD card (recommended)**: one CSV file per session in `survey/` on the card (`survey_YYYYMMDD_HHMMSS.csv` in UTC, `survey_sNNNN.csv` while the clock is not set). Written through a buffer and synced every 5 s: a power cut loses at most the last few points. FAT32 only (ESP-IDF 6.1 has no exFAT): cards up to 32 GB work as sold, larger ones must be reformatted to FAT32. The card can be inserted or removed while running: a write error or a full card switches to the internal buffer without stopping the survey, the card is retried every 30 s.
-- **Without a card**: ring buffer in the internal flash, 4096 records (the 128 KB left after the two firmware slots), oldest overwritten, written in batches of 16 to limit flash wear (a power cut can lose up to 16 points / 30 s). Shown as `F<n>` on the display and "No SD card — buffer n/4096" in the web UI.
+- **Without a card**: ring buffer in the internal flash, 1280 records (40 KB partition), oldest overwritten, written in batches of 16 to limit flash wear (a power cut can lose up to 16 points / 30 s). Shown as `F<n>` on the display and "No SD card — buffer n/1280" in the web UI.
 - The clock is set from the phone's browser whenever you open the web UI (the board has no clock battery). Records written before that get their time from the sync record of the same session.
 - Web page **Survey**: big live values, survey on/off and interval, **Mark point** with a note, journal status, download of the internal buffer (CSV, JSON) and of the SD files (CSV), delete SD files, clear the buffer. The SERVER keeps its own journal (`rx` rows: every PING it received) for cross-checking.
 

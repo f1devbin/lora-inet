@@ -64,6 +64,27 @@ Slot on the board, own SPI bus (HSPI / `SPI2_HOST`), pins from LilyGO `utilities
 - **Strapping pins**: GPIO2 (MISO) must be low/floating to enter the download mode, GPIO15 (MOSI) controls boot messages. A card's pull-ups can prevent flashing over USB. Verified status: see TESTPLAN S8 (to be filled in after testing with a card in both boards). Until then: **remove the card before flashing**.
 - Clock: 10 MHz (plenty for logging, tolerant of cheap cards).
 
+## Flash layout
+
+4 MB flash. Partition table **B** (`partitions.csv`, since 0.4.0-stage3 after the migration):
+
+| Partition | Offset | Size | Why this size |
+|-----------|--------|------|---------------|
+| bootloader + table | 0x1000 / 0x8000 | 36 KB | ESP-IDF fixed |
+| `nvs` | 0x9000 | 40 KB (was 24) | config blob + core keys, slot table, recovery data; later Telegram token / chat ids, server static key, per-device names |
+| `otadata` | 0x13000 | 8 KB | standard |
+| `phy_init` | 0x15000 | 4 KB | standard |
+| `survey` | 0x16000 | 40 KB = 1280 records | fills the gap up to 0x20000 that app alignment would waste; 500–1000 records were asked for |
+| `ota_0`, `ota_1` | 0x20000, 0x1F0000 | 2 × 1856 KB | image 0.4.0: 1.11 MB (58 %); estimate with bot TLS, tunnel/NAPT, MQTT, statistics ≈ 1.42 MB → 31 % headroom |
+| `coredump` | 0x3C0000 | 64 KB | ELF core dump of the last crash, kept until read/erased (analysis of remote boards) |
+| `stats` | 0x3D0000 | 192 KB | LittleFS for traffic statistics (stage 3b): ≈ 30 KB per client with copy-on-write and wear headroom → 3–4 clients |
+
+No space is left free. The alternative with 1792 KB slots (26 % headroom) and 256 KB statistics was rejected: missing statistics space can be compensated by compacting buckets, missing firmware space can only be fixed over USB.
+
+**Migration from table A** (`tools/migrate_partitions.sh`): NVS keeps its start at 0x9000, its old 24 KB are not touched; 0xF000–0x12FFF (old otadata and phy) becomes the NVS tail and is erased first — an NVS page with foreign data makes `nvs_flash_init()` fail, after which the firmware erases the whole NVS. The new otadata/phy/survey area and the coredump/stats area are erased, then bootloader, table, otadata and app are written. The survey ring of table A (0x3E0000) is lost: export it before (`tools/survey_dump.py <backup> --layout a`). Done on both bench boards on 2026-10-08: `config show` identical before and after, client re-joined, bulk test unchanged.
+
+`tools/flash.sh` reads the otadata and app offsets from `partitions.csv`.
+
 ## Power consumption *(to be measured)*
 
 Relevant for the planned RELAY-ONLY role on battery/solar. The LoRa receiver must stay on to forward frames; Wi-Fi is off in that role. Measured currents will be added to [MEASUREMENTS.md](MEASUREMENTS.md).

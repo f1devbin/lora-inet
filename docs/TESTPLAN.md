@@ -77,7 +77,7 @@ Bench numbers (L3) check the implementation, not the radio range: at 10 cm the l
 |---|-------|----------|
 | S1 | Display readability: indoor, in direct sunlight, at arm's length (CLIENT survey screen, SERVER client list) | big values readable; note what is not |
 | S2 | Battery operation: CLIENT on a charged 18650 / LiPo, survey on for 1 h | no reboot; battery % falls plausibly; note the runtime estimate |
-| S3 | Start without a card | log `journal on internal flash`, display `F<n>`, web "No SD card — buffer n/4096" |
+| S3 | Start without a card | log `journal on internal flash`, display `F<n>`, web "No SD card — buffer n/1280" |
 | S4 | Start with a FAT32 card | file `survey/survey_*.csv` created, display `SD`, web shows the file name |
 | S5 | Remove the card while the survey runs | no crash; switch to the flash buffer with a warning; the CSV on the card is readable on a PC up to the last sync (≤ 5 s missing) |
 | S6 | Insert the card again | within 30 s a new session file on the card |
@@ -131,10 +131,10 @@ Frame with a wrong hop tag is not forwarded; Meshtastic packets on air are ignor
 
 | # | Check | Expected |
 |---|-------|----------|
-| P1 | Before: full flash backup (mode 600), survey export, `config show` saved | files present |
-| P2 | Flash table B + firmware, keep NVS (same offset), erase the grown NVS tail and otadata | `config show` identical, role/passwords/radio unchanged, client re-joins |
-| P3 | Survey without a card after the change | buffer shows n/1280 |
-| P4 | coredump partition | `esp_core_dump` finds a valid empty partition at boot (no error) |
+| P1 | Before: full flash backup (mode 600), survey export, `config show` saved | files present ✓ (CE18 316, CC20 328 records) |
+| P2 | `tools/migrate_partitions.sh` | `config show` identical, role/passwords/radio unchanged, client re-joins ✓ both boards |
+| P3 | Survey without a card after the change | buffer shows n/1280 ✓ (boot log `flash ring: 0/1280`) |
+| P4 | coredump partition | `esp_core_dump` finds the partition at boot without errors ✓; a forced crash leaves a readable dump (not run yet) |
 
 ## Self-check after OTA (rollback)
 
