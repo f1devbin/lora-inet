@@ -12,6 +12,7 @@
 #define LINK_NEIGH_MAX        8
 #define LINK_TEST_MAX_COUNT   500
 #define LINK_PING_MIN_FRAME   38     // header 16 + PING fields 18 + hop tag 4
+#define STR_PING_MIN          "38"   // keep in sync with LINK_PING_MIN_FRAME
 #define LINK_PING_MAX_FRAME   255
 
 typedef struct {

@@ -16,6 +16,7 @@
 #include "net/dns_server.h"
 #include "net/net_plan.h"
 #include "app/version.h"
+#include "web/web.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_system.h"
@@ -141,6 +142,7 @@ cJSON *status_to_json(const dev_status_t *st)
     if (!root) {
         return NULL;
     }
+    cJSON_AddNumberToObject(root, "api", WEB_API_VERSION);   // also pushed over the WebSocket
     uint8_t mac[6];
     char mac_str[18];
     config_mac(mac);

@@ -907,7 +907,7 @@ esp_err_t link_test_start(uint16_t count, uint16_t frame_len, const char **why)
         return ESP_ERR_INVALID_ARG;
     }
     if (frame_len < LINK_PING_MIN_FRAME || frame_len > LINK_PING_MAX_FRAME) {
-        *why = "frame size must be 32..255 bytes";
+        *why = "frame size must be " STR_PING_MIN "..255 bytes";
         return ESP_ERR_INVALID_ARG;
     }
     int64_t now = now_us();

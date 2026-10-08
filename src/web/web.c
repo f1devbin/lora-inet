@@ -59,11 +59,16 @@ static int64_t           s_lockout_until;
 
 // ---------------------------------------------------------------- helpers
 
+#define API_STR2(x) #x
+#define API_STR(x)  API_STR2(x)
+#define API_VERSION_STR API_STR(WEB_API_VERSION)
+
 static void set_common_headers(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "X-API-Version", API_VERSION_STR);
 }
 
 static esp_err_t send_json_typed(httpd_req_t *req, cJSON *obj, const char *type)
@@ -83,6 +88,9 @@ static esp_err_t send_json_typed(httpd_req_t *req, cJSON *obj, const char *type)
 
 static esp_err_t send_json(httpd_req_t *req, cJSON *obj)
 {
+    if (cJSON_IsObject(obj) && !cJSON_HasObjectItem(obj, "api")) {
+        cJSON_AddNumberToObject(obj, "api", WEB_API_VERSION);
+    }
     return send_json_typed(req, obj, "application/json");
 }
 
@@ -1015,7 +1023,9 @@ static esp_err_t h_link_test(httpd_req_t *req)
     cJSON_Delete(j);
     const char *why = NULL;
     if (link_test_start((uint16_t)count, (uint16_t)size, &why) != ESP_OK) {
-        return send_error(req, "409 Conflict", why ? why : "cannot start");
+        // invalid count/size is a bad request; busy, no peer, TX off are conflicts
+        bool bad_arg = why && strstr(why, "must be");
+        return send_error(req, bad_arg ? "400 Bad Request" : "409 Conflict", why ? why : "cannot start");
     }
     return send_ok(req, false);
 }
