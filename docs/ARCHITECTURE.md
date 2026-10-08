@@ -117,7 +117,9 @@ Rollback is enabled in the bootloader. A new image is confirmed only after 30 s 
 
 SPI is only used by the radio task (reconfiguration from the web/console is handed to it and waited for); the driver also serialises access with a mutex. Received frames are passed to the link layer in the radio task context; the link layer only queues replies. Lock order is always link → radio.
 
-Duty-cycle accounting is a sliding one-hour window of 60 one-minute buckets, kept in RAM: a reboot resets it (known limitation).
+Duty-cycle accounting is a sliding one-hour window of 60 one-minute buckets kept in `RTC_NOINIT` memory with a magic and CRC32. It survives software restarts (web/console reboot, OTA, config rollback), panics and watchdog resets; time continues from the last stored minute, so the reboot itself counts as zero time (usage is never under-counted). A power-on reset or brownout starts a fresh window — on ESP32 classic this includes the RESET (EN) button, which resets the whole chip (reset reason `POWERON`, RTC memory not retained).
+
+Periodic housekeeping is capped by airtime: BEACON ≤ 1 %, keepalive PING+PONG ≤ 2 % per peer. The configured interval is raised when needed (e.g. RANGE: 46 s instead of 30 s / 10 s); the effective values are shown in the log, `neigh` and the status JSON.
 
 ## RAM budget
 

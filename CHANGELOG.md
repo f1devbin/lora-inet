@@ -13,6 +13,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Console: `antenna`, `radio show|power|profile`, `neigh`, `lora ping`, `lora test`.
 - Host tests: frame header, duty-cycle window.
 
+### Changed
+- Duty-cycle window kept in RTC memory: survives software restarts, panics, watchdog resets, OTA reboots (not power-on / RESET button).
+- BEACON and keepalive intervals capped by airtime (≤ 1 % / ≤ 2 %), raised automatically on slow profiles.
+
 ### Fixed
 - Web UI: enabling +20 dBm no longer overwrites the stored duty-cycle limit (the firmware forces 1 % on its own).
 

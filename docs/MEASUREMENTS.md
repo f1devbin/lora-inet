@@ -32,6 +32,7 @@ Conditions: both boards (T3 V1.6.1, stock 433 MHz antennas) on one table, antenn
 
 Observations:
 
+- **All values above are bench values at ~10 cm.** SNR of only 5 dB (FAST) / 7–8 dB (BALANCED, RANGE) at RSSI −32 dBm is not a real quality figure: at this distance the antennas are in each other's near field and the receiver front end is close to overload, so the demodulator sees a distorted signal. Re-measure at 1–2 m before drawing any conclusion about SNR; real link quality only from the range tests (TESTPLAN L6/L7).
 - RTT − airtime = 6–19 ms: 3 ms deliberate PONG turnaround + queue/SPI/task switching. The firmware path is not the bottleneck.
 - Measured airtime matches the calculation (RTT tracks 2 × airtime within a few ms on all profiles).
 - Ping-pong goodput (both directions, 255 B, FAST): 2 × 255 B per 0.26 s ≈ 15.7 kbit/s of raw frames; stop-and-wait. Application throughput comes with stage 3 (window > 1) and is measured in stage 10.

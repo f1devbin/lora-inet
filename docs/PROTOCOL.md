@@ -83,7 +83,7 @@ Rules:
 - RTT is measured from queuing the `PING` to receiving the `PONG`; it includes both airtimes.
 - A `PING` without `PONG` within 2 × airtime + 300 ms counts as lost (window of the last 32 per neighbour).
 - Receiving a `PING` keeps the device quiet (no own `BEACON` or keepalive) for 2 s + 3 × airtime, so a running exchange is not hit by its own frames.
-- `BEACON` every 30 s ±20 % (configurable, 0 = off); a SERVER sends a keepalive `PING` to each online CLIENT every 10 s (configurable). Both stop while the device runs a link test.
+- `BEACON` every 30 s ±20 % (configurable, 0 = off); a SERVER sends a keepalive `PING` to each online CLIENT every 10 s (configurable). Both stop while the device runs a link test. Airtime caps raise the intervals on slow profiles: `BEACON` ≤ 1 %, keepalive PING+PONG ≤ 2 % (FAST: 2 s / 2 s minimum, BALANCED ≈ 7 s / 7 s, RANGE 46 s / 46 s).
 - A neighbour is online if heard within max(15 s, 3 × ping interval, 3 × beacon interval); entries expire after 10 min. Sequence gaps (≤ 200) count as lost frames of that neighbour.
 - Frames with another magic (other LoRa users with the same sync word) or another version are counted and dropped; frames sent without a payload CRC are dropped by the radio layer.
 
