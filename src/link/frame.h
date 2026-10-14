@@ -10,7 +10,17 @@
 #include <stdint.h>
 
 #define FRAME_MAGIC        0xA
-#define FRAME_VERSION      2
+// Protocol versions (docs/PROTOCOL.md "Versions and compatibility"). A firmware understands
+// PROTO_MIN..PROTO_VERSION. Broadcast frames and JOIN_REQ are sent in PROTO_MIN so older
+// devices hear them; a session uses the version agreed in JOIN. The frame layout is the same
+// for every accepted version until a version changes it (then decode branches by version).
+#ifndef PROTO_VERSION
+#define PROTO_VERSION      2
+#endif
+#ifndef PROTO_MIN
+#define PROTO_MIN          2   // v1 boards do not exist in the field
+#endif
+#define FRAME_VERSION      PROTO_VERSION
 #define FRAME_HDR_LEN      16
 #define FRAME_SACK_LEN     4
 #define FRAME_MAX_LEN      255
@@ -47,6 +57,7 @@
 #define FT_DIAG            0x50
 
 typedef struct {
+    uint8_t  version;     // encode: 0 = PROTO_VERSION; decode: version of the frame
     uint8_t  flags;
     uint16_t net_id;      // public short id of the network key (0 = no key set)
     uint8_t  dst;
@@ -68,6 +79,12 @@ typedef enum {
     FRAME_ERR_MAGIC = -2,     // not our protocol (other LoRa users on the same sync word)
     FRAME_ERR_VERSION = -3,   // our magic, other protocol version
 } frame_err_t;
+
+// Protocol version of a frame with our magic (also of versions we cannot decode), -1 otherwise.
+static inline int frame_peek_version(const uint8_t *buf, size_t len)
+{
+    return len >= 1 && (buf[0] >> 4) == FRAME_MAGIC ? (buf[0] & 0x0F) : -1;
+}
 
 // Bytes after the payload: AEAD tag (if FF_ENC) and hop tag.
 static inline size_t frame_trailer_len(uint8_t flags)

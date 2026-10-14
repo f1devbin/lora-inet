@@ -15,7 +15,8 @@ static uint32_t get_u32(const uint8_t *p)
 
 size_t frame_encode_hdr(const frame_hdr_t *h, uint8_t *buf)
 {
-    buf[0] = (uint8_t)((FRAME_MAGIC << 4) | FRAME_VERSION);
+    uint8_t v = h->version ? h->version : PROTO_VERSION;
+    buf[0] = (uint8_t)((FRAME_MAGIC << 4) | (v & 0x0F));
     buf[1] = h->flags;
     put_u16(&buf[2], h->net_id);
     buf[4] = h->dst;
@@ -42,12 +43,14 @@ int frame_decode_hdr(const uint8_t *buf, size_t len, frame_hdr_t *out)
     if ((buf[0] >> 4) != FRAME_MAGIC) {
         return FRAME_ERR_MAGIC;
     }
-    if ((buf[0] & 0x0F) != FRAME_VERSION) {
+    uint8_t v = buf[0] & 0x0F;
+    if (v < PROTO_MIN || v > PROTO_VERSION) {
         return FRAME_ERR_VERSION;
     }
     if (len < FRAME_HDR_LEN) {
         return FRAME_ERR_SHORT;
     }
+    out->version = v;
     out->flags = buf[1];
     out->net_id = get_u16(&buf[2]);
     out->dst = buf[4];

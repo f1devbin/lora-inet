@@ -60,6 +60,7 @@ typedef struct {
     uint32_t missed_total;
     uint32_t stale_rx;
     uint32_t probes;            // bare POLLs after an unanswered turn
+    uint8_t  proto;             // protocol version of the session
     uint32_t duty_held;         // packets held back for lack of airtime
     uint32_t idle_ms;
     uint32_t queued;            // packets waiting
@@ -68,6 +69,20 @@ typedef struct {
     uint32_t reasm_done, reasm_timeouts, reasm_dropped;
     uint32_t test_rx_bytes;
 } mac_session_info_t;
+
+typedef enum {
+    MAC_PROTO_OK = 0,
+    MAC_PROTO_SERVER_REFUSED,   // client: the server has no common protocol version with us
+    MAC_PROTO_CLIENT_REFUSED,   // server: a client's JOIN was refused for its version
+    MAC_PROTO_HEARD,            // a frame of our protocol with a version we cannot decode
+} mac_proto_kind_t;
+
+typedef struct {
+    uint8_t  kind;              // mac_proto_kind_t
+    uint8_t  peer_cur, peer_min;
+    uint8_t  mac[6];            // peer (refusals)
+    uint32_t age_s;
+} mac_proto_problem_t;
 
 typedef struct {
     bool     running;
@@ -92,6 +107,8 @@ typedef struct {
     int32_t  switch_in_ms;      // pending profile switch, -1 = none
     uint32_t rescue_beacons;
     uint32_t duty_waits;        // polls postponed by the duty-cycle limit
+    uint8_t  proto_cur, proto_min;   // own protocol versions
+    mac_proto_problem_t proto;  // kind MAC_PROTO_OK if none
     uint32_t join_dups;         // repeated JOIN_REQ answered without a session reset
     uint32_t early_misses;      // turns ended early: no answer preamble after the POLL
     uint32_t joins;
@@ -103,6 +120,8 @@ typedef struct {
 // All functions below except mac_init / mac_get_status / mac_*_start / mac_profile_propose are
 // called by link.c with the link lock held.
 void   mac_init(const uint8_t own_mac[6], uint8_t role);
+// Recent protocol version problem (refused JOIN, undecodable frames). Locks nothing.
+bool   mac_proto_problem(mac_proto_problem_t *o);
 void   mac_set_role(uint8_t role);
 void   mac_on_rx(const frame_hdr_t *h, const uint8_t *p, size_t plen, int16_t rssi, int8_t snr_q4, int64_t now);
 // A BEACON from the server (client side): boot id and, on the rescue channel, the profile.

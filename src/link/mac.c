@@ -51,8 +51,12 @@ static const char *TAG = "mac";
 #define DUTY_RESERVE_DIV    10   // data stops when less than 1/10 of the budget is left
 #define ACK_LEN             6    // rssi(2) snr(1) idle_max(2, x100 ms) flags(1)
 #define ACKF_DUTY_LOW       0x01 // client is down to its duty-cycle reserve: poll it slowly
-#define JOIN_REQ_FIXED      17   // mac(6) nonce(8) services(1) first_seq(2) + name
-#define JOIN_RESP_LEN       21   // client mac(6) server mac(6) nonce(8) slot(1)  + boot(2) + first_seq(2)
+#define JOIN_REQ_FIXED      19   // mac(6) nonce(8) services(1) first_seq(2) proto_cur(1) proto_min(1) + name
+#define JOIN_RESP_LEN       29   // client mac(6) server mac(6) nonce(8) slot(1) boot(2) first_seq(2)
+                                 // proto(1, agreed) server_cur(1) server_min(1) result(1)
+#define JOIN_OK             0
+#define JOIN_REFUSED_PROTO  1
+#define PROTO_PROBLEM_S     600  // a version problem is shown for 10 min after the last sign
 #define PROP_LEN            13   // profile(1) freq(4) sf(1) bw(1) cr(1) preamble(2) sync(1) switch_in_ms(2)
 
 #define I16_NONE            0x7FFF
@@ -86,6 +90,7 @@ typedef struct {
     bool     peer_duty_low;     // client reported it is down to its airtime reserve
     bool     probe;             // last turn unanswered with frames in flight: ask for SACK first
     uint32_t gen;               // session generation: changes with every accepted JOIN
+    uint8_t  proto;             // protocol version agreed in JOIN
     uint32_t duty_held;         // packets held back: not enough airtime budget for all fragments
     bool     held;              // the next packet is waiting for airtime
     uint32_t probes;
@@ -155,6 +160,14 @@ static bool           s_join_fresh = true;  // next JOIN_REQ starts a new attemp
 static uint32_t       s_gen_ctr;
 static uint32_t       s_bulk_gen;
 static uint32_t       s_join_dups;          // repeated JOIN_REQ of the current attempt (server)
+// Protocol version problems, for the web UI and the display.
+static struct {
+    bool     pending;      // server: refusal JOIN_RESP to send
+    uint8_t  mac[6];
+    uint8_t  nonce[8];
+    uint8_t  cur, min;     // the peer's versions
+    int64_t  at_us;        // 0 = none
+} s_vrefuse;
 static uint16_t       s_join_first_seq;
 static bool           s_turn_seen;          // SACK of the current server turn applied
 static int64_t        s_state_since_us;
@@ -250,6 +263,30 @@ static uint32_t grant_ms(void)
 {
     uint32_t g = MAC_TURN_FRAMES * air_ms(FRAME_BODY_MAX);
     return g > TURN_MAX_MS ? TURN_MAX_MS : g;
+}
+
+bool mac_proto_problem(mac_proto_problem_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    int64_t now = esp_timer_get_time();
+    if (s_vrefuse.at_us && now - s_vrefuse.at_us < PROTO_PROBLEM_S * 1000000LL) {
+        o->kind = s_role == ROLE_SERVER ? MAC_PROTO_CLIENT_REFUSED : MAC_PROTO_SERVER_REFUSED;
+        memcpy(o->mac, s_vrefuse.mac, 6);
+        o->peer_cur = s_vrefuse.cur;
+        o->peer_min = s_vrefuse.min;
+        o->age_s = (uint32_t)((now - s_vrefuse.at_us) / 1000000);
+        return true;
+    }
+    uint8_t v;
+    uint32_t age;
+    if (link_int_version_seen(&v, &age) && age < PROTO_PROBLEM_S) {
+        o->kind = MAC_PROTO_HEARD;
+        o->peer_cur = v;
+        o->peer_min = v;
+        o->age_s = age;
+        return true;
+    }
+    return false;
 }
 
 void mac_rescue_params(lora_params_t *out, int8_t power_dbm)
@@ -421,7 +458,7 @@ static size_t build_data(uint8_t *buf, sess_t *s, arq_slot_t *a, uint8_t dst, ui
         int64_t left = (s_switch_at_us - now) / 1000;
         put_u16(a->data + 11, (uint16_t)(left < 0 ? 0 : left > 60000 ? 60000 : left));   // time left now
     }
-    size_t h = link_int_hdr(buf, a->type, flags, dst, src, a->seq, a->frag, ab, bits);
+    size_t h = link_int_hdr(buf, s->proto, a->type, flags, dst, src, a->seq, a->frag, ab, bits);
     memcpy(buf + h, a->data, a->len);
     arq_mark_sent(&s->arq, a, now);
     return h + a->len;
@@ -532,6 +569,27 @@ static void server_join_req(const frame_hdr_t *h, const uint8_t *p, size_t plen,
     if (plen < JOIN_REQ_FIXED) {
         return;
     }
+    uint8_t c_cur = p[17], c_min = p[18];
+    uint8_t agreed = c_cur < PROTO_VERSION ? c_cur : PROTO_VERSION;
+    if (agreed < PROTO_MIN || agreed < c_min) {
+        // No common version: answer with a refusal so the client can tell the user why.
+        bool same = s_vrefuse.at_us && memcmp(s_vrefuse.mac, p, 6) == 0 && memcmp(s_vrefuse.nonce, p + 6, 8) == 0;
+        memcpy(s_vrefuse.mac, p, 6);
+        memcpy(s_vrefuse.nonce, p + 6, 8);
+        s_vrefuse.cur = c_cur;
+        s_vrefuse.min = c_min;
+        s_vrefuse.at_us = now;
+        s_vrefuse.pending = true;
+        if (!same) {
+            ESP_LOGW(TAG, "JOIN %02X%02X%02X%02X%02X%02X refused: client protocol v%u..v%u, server v%u..v%u",
+                     p[0], p[1], p[2], p[3], p[4], p[5], c_min, c_cur, PROTO_MIN, PROTO_VERSION);
+        }
+        return;
+    }
+    if (s_vrefuse.at_us && memcmp(s_vrefuse.mac, p, 6) == 0) {
+        s_vrefuse.at_us = 0;   // that client found a common version now
+        s_vrefuse.pending = false;
+    }
     uint8_t slot = slot_for(p);
     if (!slot) {
         ESP_LOGW(TAG, "slot table full, JOIN refused");
@@ -570,6 +628,7 @@ static void server_join_req(const frame_hdr_t *h, const uint8_t *p, size_t plen,
     s->last_heard_us = now;
     s->next_poll_us = now + 100000;
     s->gen = ++s_gen_ctr;
+    s->proto = agreed;
     s_joins++;
     ESP_LOGI(TAG, "JOIN %02X%02X%02X%02X%02X%02X -> slot %u", p[0], p[1], p[2], p[3], p[4], p[5], slot);
 }
@@ -715,16 +774,30 @@ static void client_heard_server(int64_t now)
 
 static void client_join_resp(const uint8_t *p, size_t plen, int64_t now)
 {
-    if (plen < JOIN_RESP_LEN + 4 || memcmp(p, s_own_mac, 6) != 0 || memcmp(p + 12, s_join_nonce, 8) != 0) {
+    if (plen < JOIN_RESP_LEN || memcmp(p, s_own_mac, 6) != 0 || memcmp(p + 12, s_join_nonce, 8) != 0) {
         return;
     }
     if (s_cstate == CS_JOINED) {
         return;   // duplicate answer
     }
+    if (p[28] != JOIN_OK) {
+        if (!s_vrefuse.at_us) {
+            ESP_LOGW(TAG, "JOIN refused: server protocol v%u..v%u, this device v%u..v%u: update the older one",
+                     p[27], p[26], PROTO_MIN, PROTO_VERSION);
+        }
+        memcpy(s_vrefuse.mac, p + 6, 6);
+        s_vrefuse.cur = p[26];
+        s_vrefuse.min = p[27];
+        s_vrefuse.at_us = now;
+        s_join_retry_us = now + 60000000LL;   // nothing changes until one side is updated
+        return;
+    }
+    s_vrefuse.at_us = 0;
     sess_t *s = &s_sess[0];
     sess_reset(s);
     s->used = true;
     s->gen = ++s_gen_ctr;
+    s->proto = p[25];
     s->slot = ADDR_SERVER;
     memcpy(s->mac, p + 6, 6);
     memcpy(s_server_mac, p + 6, 6);
@@ -774,7 +847,7 @@ static void client_answer(const uint8_t *p, size_t plen, int16_t rssi, int8_t sn
         uint16_t ab, bits;
         arq_sack(&s->arq, &ab, &bits);
         uint8_t f[FRAME_HDR_LEN + FRAME_SACK_LEN + ACK_LEN];
-        size_t h = link_int_hdr(f, FT_ACK, FF_SACK | FF_EOT | (3 << FF_PRIO_SHIFT), ADDR_SERVER, s_my_slot,
+        size_t h = link_int_hdr(f, s->proto, FT_ACK, FF_SACK | FF_EOT | (3 << FF_PRIO_SHIFT), ADDR_SERVER, s_my_slot,
                                 0, 0, ab, bits);
         put_u16(f + h, (uint16_t)rssi);
         f[h + 2] = (uint8_t)snr_q4;
@@ -945,21 +1018,40 @@ static void server_tick(int64_t now, mac_out_t *out)
     if (!link_int_antenna() || link_int_busy(now)) {
         return;
     }
-    // JOIN answers first
+    // JOIN answers first; a refusal for a client without a common protocol version
+    if (s_vrefuse.pending) {
+        s_vrefuse.pending = false;
+        uint8_t *f = out->buf[out->n];
+        size_t h = link_int_hdr(f, PROTO_MIN, FT_JOIN_RESP, 3 << FF_PRIO_SHIFT, ADDR_UNREG, ADDR_SERVER, 0, 0, 0, 0);
+        memset(f + h, 0, JOIN_RESP_LEN);
+        memcpy(f + h, s_vrefuse.mac, 6);
+        memcpy(f + h + 6, s_own_mac, 6);
+        memcpy(f + h + 12, s_vrefuse.nonce, 8);
+        put_u16(f + h + 21, s_boot_id);
+        f[h + 26] = PROTO_VERSION;
+        f[h + 27] = PROTO_MIN;
+        f[h + 28] = JOIN_REFUSED_PROTO;
+        out->len[out->n++] = (uint8_t)(h + JOIN_RESP_LEN);
+        return;
+    }
     for (int i = 0; i < MAC_SESSIONS; i++) {
         sess_t *s = &s_sess[i];
         if (s->used && s->resp_pending) {
             s->resp_pending = false;
             uint8_t *f = out->buf[out->n];
-            size_t h = link_int_hdr(f, FT_JOIN_RESP, 3 << FF_PRIO_SHIFT, ADDR_UNREG, ADDR_SERVER, 0, 0, 0, 0);
+            size_t h = link_int_hdr(f, s->proto, FT_JOIN_RESP, 3 << FF_PRIO_SHIFT, ADDR_UNREG, ADDR_SERVER, 0, 0, 0, 0);
             memcpy(f + h, s->mac, 6);
             memcpy(f + h + 6, s_own_mac, 6);
             memcpy(f + h + 12, s->join_nonce, 8);
             f[h + 20] = s->slot;
             put_u16(f + h + 21, s_boot_id);
             put_u16(f + h + 23, s->arq.next_seq);
-            out->len[out->n++] = (uint8_t)(h + JOIN_RESP_LEN + 4);
-            s->next_poll_us = now + (int64_t)air_ms(FRAME_HDR_LEN + JOIN_RESP_LEN + 4) * 1000 + 200000;
+            f[h + 25] = s->proto;
+            f[h + 26] = PROTO_VERSION;
+            f[h + 27] = PROTO_MIN;
+            f[h + 28] = JOIN_OK;
+            out->len[out->n++] = (uint8_t)(h + JOIN_RESP_LEN);
+            s->next_poll_us = now + (int64_t)air_ms(FRAME_HDR_LEN + JOIN_RESP_LEN) * 1000 + 200000;
             return;
         }
     }
@@ -1030,7 +1122,7 @@ static void server_tick(int64_t now, mac_out_t *out)
     uint16_t ab, bits;
     arq_sack(&s->arq, &ab, &bits);
     uint8_t *f = out->buf[out->n];
-    size_t h = link_int_hdr(f, FT_POLL, FF_SACK | (3 << FF_PRIO_SHIFT), s->slot, ADDR_SERVER, 0, 0, ab, bits);
+    size_t h = link_int_hdr(f, s->proto, FT_POLL, FF_SACK | (3 << FF_PRIO_SHIFT), s->slot, ADDR_SERVER, 0, 0, ab, bits);
     uint32_t g = grant_ms();
     f[h] = MAC_TURN_FRAMES;
     put_u16(f + h + 1, (uint16_t)g);
@@ -1097,11 +1189,13 @@ static void client_tick(int64_t now, mac_out_t *out)
                 s_join_fresh = false;
             }
             uint8_t *f = out->buf[out->n];
-            size_t h = link_int_hdr(f, FT_JOIN_REQ, 3 << FF_PRIO_SHIFT, ADDR_SERVER, ADDR_UNREG, 0, 0, 0, 0);
+            size_t h = link_int_hdr(f, PROTO_MIN, FT_JOIN_REQ, 3 << FF_PRIO_SHIFT, ADDR_SERVER, ADDR_UNREG, 0, 0, 0, 0);
             memcpy(f + h, s_own_mac, 6);
             memcpy(f + h + 6, s_join_nonce, 8);
             f[h + 14] = SVC_TUNNEL | SVC_DATA;
             put_u16(f + h + 15, s_join_first_seq);
+            f[h + 17] = PROTO_VERSION;
+            f[h + 18] = PROTO_MIN;
             const char *name = link_int_name();
             size_t nl = strnlen(name, CFG_NAME_MAX);
             memcpy(f + h + JOIN_REQ_FIXED, name, nl);
@@ -1275,6 +1369,9 @@ void mac_get_status(mac_status_t *out)
     out->switch_in_ms = s_switch_pending ? (int32_t)((s_switch_at_us - esp_timer_get_time()) / 1000) : -1;
     out->rescue_beacons = s_rescue_beacons;
     out->duty_waits = s_duty_waits;
+    out->proto_cur = PROTO_VERSION;
+    out->proto_min = PROTO_MIN;
+    mac_proto_problem(&out->proto);
     out->join_dups = s_join_dups;
     out->early_misses = s_early_misses;
     out->joins = s_joins;
@@ -1293,6 +1390,7 @@ void mac_get_status(mac_status_t *out)
         o->missed_total = s->missed_total;
         o->stale_rx = s->stale_rx;
         o->probes = s->probes;
+        o->proto = s->proto;
         o->duty_held = s->duty_held;
         o->idle_ms = s->idle_ms;
         o->queued = (uint32_t)s->q_n + (s->cur.data ? 1u : 0u);

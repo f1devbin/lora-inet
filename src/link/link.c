@@ -107,6 +107,8 @@ static int64_t           s_test_next_us;
 static bool              s_test_waiting;
 static link_counters_t   s_cnt;
 static cfg_cache_t       s_cfg;
+static uint8_t           s_ver_seen;        // last undecodable protocol version heard
+static int64_t           s_ver_seen_us;
 static uint8_t           s_mac[6];
 static uint16_t          s_seq;
 static uint32_t          s_ctr;
@@ -218,6 +220,7 @@ static size_t build_hdr(uint8_t *buf, uint8_t type, uint8_t prio)
         .dst = ADDR_BCAST,
         .src = own_addr(),
         .type = type,
+        .version = PROTO_MIN,   // neighbour frames: understood by every version in range
         .net_id = s_cfg.net_id,
         .seq = s_seq++,
         .frag = 0x00,
@@ -558,6 +561,8 @@ static void on_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr_q4)
             s_cnt.rx_foreign++;
         } else if (hl == FRAME_ERR_VERSION) {
             s_cnt.rx_version++;
+            s_ver_seen = (uint8_t)frame_peek_version(data, len);
+            s_ver_seen_us = now_us();
         } else {
             s_cnt.rx_short++;
         }
@@ -1027,11 +1032,11 @@ void link_int_unlock(void)
     xSemaphoreGive(s_lock);
 }
 
-size_t link_int_hdr(uint8_t *buf, uint8_t type, uint8_t flags, uint8_t dst, uint8_t src, uint16_t seq,
+size_t link_int_hdr(uint8_t *buf, uint8_t version, uint8_t type, uint8_t flags, uint8_t dst, uint8_t src, uint16_t seq,
                     uint8_t frag, uint16_t ack_base, uint16_t ack_bits)
 {
     frame_hdr_t h = {
-        .flags = flags, .net_id = s_cfg.net_id, .dst = dst, .src = src, .type = type, .seq = seq, .frag = frag,
+        .version = version, .flags = flags, .net_id = s_cfg.net_id, .dst = dst, .src = src, .type = type, .seq = seq, .frag = frag,
         .ctr = s_ctr++, .hop_limit = 0, .hops = 0, .last_hop = src,
         .ack_base = ack_base, .ack_bitmap = ack_bits,
     };
@@ -1076,6 +1081,16 @@ void link_int_exchange(const uint8_t mac[6], bool answered, int32_t rtt_ms, bool
 bool link_int_busy(int64_t now)
 {
     return s_test.running || now < s_quiet_until_us;
+}
+
+bool link_int_version_seen(uint8_t *version, uint32_t *age_s)
+{
+    if (!s_ver_seen_us) {
+        return false;
+    }
+    *version = s_ver_seen;
+    *age_s = (uint32_t)((now_us() - s_ver_seen_us) / 1000000);
+    return true;
 }
 
 uint32_t link_int_beacon_s(void)
