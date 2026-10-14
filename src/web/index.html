@@ -49,6 +49,20 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
 .bars span{display:block;width:26px;border:3px solid var(--fg);border-radius:3px}
 .bars span.on{background:var(--ok);border-color:var(--ok)}
 .files td button{margin:2px}
+/* the pending-change confirmation stays visible while scrolling */
+#pendBanner{position:sticky;top:0;z-index:5;background:var(--bg);box-shadow:0 6px 0 var(--bg)}
+.tablewrap{overflow-x:auto}
+@media (max-width:600px){
+  body{font-size:18px}
+  header{padding:8px 12px}header h1{font-size:20px}
+  nav{flex-wrap:nowrap;overflow-x:auto;padding:8px 12px;gap:6px;-webkit-overflow-scrolling:touch}
+  nav button{flex:none}
+  main{padding:10px}
+  .card{padding:12px}
+  .kv{grid-template-columns:1fr}.kv .v{margin-bottom:6px}
+  .row button{flex:1 1 100%}
+  .big,.nolink{font-size:44px}.mid{font-size:28px}
+}
 </style>
 </head>
 <body>
@@ -865,7 +879,7 @@ function fillForms() {
   opts("sf", [7, 8, 9, 10, 11, 12].map(v => [v, "SF" + v]), l.sf);
   $("bw").value = String(l.bw_hz); $("cr").value = String(l.cr); $("pre").value = l.preamble;
   $("sync").value = l.sync_word.toString(16).toUpperCase().padStart(2, "0");
-  opts("pwr", Array.from({ length: 16 }, (_, i) => [i + 2, (i + 2) + " dBm"]), Math.min(l.power_dbm, 17));
+  opts("pwr", Array.from({ length: 16 }, (_, i) => [i + 2, (i + 2) + " dBm"]).concat([[20, "20 dBm (high power)"]]), l.power_dbm);
   $("hp").checked = l.high_power; $("duty").value = String(l.duty_limit);
   $("ant").checked = !!l.antenna_ok;
   $("beaconS").value = String(l.beacon_s); if ($("beaconS").value !== String(l.beacon_s)) { $("beaconS").insertAdjacentHTML("beforeend", `<option value="${l.beacon_s}">${l.beacon_s} s</option>`); $("beaconS").value = String(l.beacon_s); }
@@ -886,6 +900,11 @@ function loraFormState() {
   ["sf", "bw", "cr", "pre"].forEach(id => $(id).disabled = !custom);
   const hp = $("hp").checked;
   $("pwr").disabled = hp; $("duty").disabled = hp;
+  // +20 dBm is the high-power switch: the power list shows 20 while it is on
+  const p20 = $("pwr").querySelector('option[value="20"]');
+  if (p20) p20.disabled = !hp;
+  if (hp && $("pwr").value !== "20") { $("pwr").dataset.keep = $("pwr").value; $("pwr").value = "20"; }
+  else if (!hp && $("pwr").value === "20") { $("pwr").value = $("pwr").dataset.keep || "17"; delete $("pwr").dataset.keep; }
   if (hp) { if ($("duty").dataset.keep === undefined) $("duty").dataset.keep = $("duty").value; $("duty").value = "2"; }
   else if ($("duty").dataset.keep !== undefined) { $("duty").value = $("duty").dataset.keep; delete $("duty").dataset.keep; }
   const sf = +$("sf").value, bw = +$("bw").value, cr = +$("cr").value, pre = +$("pre").value, f = parseFloat($("freq").value) * 1e6;
