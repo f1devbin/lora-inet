@@ -69,7 +69,7 @@ A router LAN that is itself 10.10.10.0/24 cannot be used as SERVER uplink (same 
 | `src/app/config.*` | persistent configuration (NVS blob + core keys), device ID, web password (PBKDF2-HMAC-SHA256) |
 | `src/app/config_migrate.*`, `config_layouts.h` | versioned blob encoding, frozen old layouts, migration chain (host-tested) |
 | `src/app/health.*` | post-OTA self-check, confirm or roll back the image |
-| `src/app/boot_guard.*` | factory reset by 5 quick power-on/EN resets (NVS counter) |
+| `src/app/boot_guard.*` | factory reset by 5 quick power-on/EN resets (NVS counter); power-ons with a battery below 3.7 V are not counted |
 | `src/app/status.*` | status snapshot and JSON |
 | `src/app/console.*` | serial console on UART0: `help`, `pass show`, `pass set`, `appass set`, `id`, `reboot` |
 | `src/hw/` | board pins, LED, battery ADC, SSD1306 driver, 6×8 font |
@@ -100,6 +100,13 @@ PicoMQTT was evaluated and rejected: it is an Arduino library (needs the Arduino
 
 ## Configuration storage
 
+Power-failure rules (incident 2026-10-14: a CLIENT running a survey on battery lost its settings when the battery ran flat — the dying battery produced a series of power-ons that the boot guard took for five RESET presses):
+
+- quick-reset counting ignores power-ons with a battery below 3.7 V (measured before Wi-Fi starts);
+- every factory reset first copies the config blob and the reason into `frbak`; the setup wizard offers to restore it, a completed new setup discards it;
+- `nvs_flash_init()` failing with NO_FREE_PAGES / NEW_VERSION no longer formats silently: the raw NVS partition is copied into the `survey` partition (same size in table B) first, the reason is recorded, the flash survey journal stays off until the copy is discarded.
+
+
 One NVS blob (`cfg/blob`) with a versioned header, migrated in a chain on load (v1 → v2 → v3 …), plus a pre-migration copy (`cfg/blob_prev`) for OTA rollbacks and version-independent critical keys (`core/*`) for salvage. Details and rules: [TESTPLAN.md](TESTPLAN.md#config-migration-rules).
 
 ## OTA safety
@@ -109,7 +116,7 @@ Rollback is enabled in the bootloader. A new image is confirmed only after 30 s 
 ## Boot sequence
 
 1. NVS init, device ID from the base eFuse MAC.
-2. Boot guard: count quick power-on/EN resets; 5 → erase config.
+2. Battery voltage, then the boot guard: count quick power-on/EN resets unless the battery is below 3.7 V; 5 → factory reset, which first keeps the settings as a restorable backup (NVS namespace `frbak`).
 3. Load config: migrate older versions, fall back to `blob_prev` (rollback) or core keys (salvage); first boot generates the AP/web password and stores defaults.
 4. LED/ADC, OLED (optional).
 5. Radio init + configure + register read-back. Failure is reported but does **not** stop boot.
@@ -156,7 +163,7 @@ Planned additions (estimates):
 
 ## Security model
 
-- Web UI: password (PBKDF2-HMAC-SHA256, 2048 iterations, random salt), session cookie (`HttpOnly`, `SameSite=Strict`), 5 failed logins → 30 s lockout. Plain HTTP on the local AP.
+- Web UI: password (PBKDF2-HMAC-SHA256, 2048 iterations, random salt), session cookie (`HttpOnly`, `SameSite=Strict`), lockout per client address after 5 wrong passwords (30 s, doubling up to 16 min), so nobody can lock the owner out from another device. WebSocket only with a live session. `/api/setup` only on an unconfigured device. Plain HTTP on the local AP.
 - First boot: random 10-character password for the AP and the web UI, shown on the OLED until changed (physical access only). It is never printed in the boot log; the serial console prints it only on the explicit `pass show` command, and `pass set` / `appass set` (or `tools/set_password.py`) set new passwords over USB (USB access = physical access, needed for boards without a working display). The generated password is created once and survives reboots; an own fixed first-boot password can be set for private builds in git-ignored `src/config_local.h` / `platformio_override.ini`.
 - Network key (32 bytes): generated or entered in the UI; revealing it requires the password again; otherwise only a 4-byte SHA-256 fingerprint is shown.
 - LoRa (stage 4): payload AES-128-CCM end to end between client and server with session keys from an X25519 JOIN (Noise-NK-like: the server has a static key, the client checks its fingerprint); every frame carries a 4-byte hop tag from the network key so relays can filter without decrypting. Until stage 4 frames are not encrypted. See [PROTOCOL.md](PROTOCOL.md#keys-and-encryption-stage-4-decided).

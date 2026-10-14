@@ -33,7 +33,7 @@ Losing the configuration on a remote board means losing the board (network key, 
 |---|-------|----------|
 | H1 | Flash over the previous release **without** erase | log `config migrated vN -> vM` once, then `Config: loaded`; role, radio, key, passwords unchanged (`id` command, web login) |
 | H2 | Corrupt blob (test build writes garbage to `cfg/blob`) | log `salvaged role, radio, network key, passwords, Wi-Fi`; device reachable with the old passwords |
-| H3 | Factory reset (web and 5 × RESET) | `Config: defaults`, new generated password, wizard shown |
+| H3 | Factory reset (web and 5 × RESET on USB power) | `Config: defaults`, new generated password, wizard shows the reason and **Restore previous settings**; restore brings back role, radio, passwords |
 | H4 | OTA update to a good image | after 30 s `new firmware confirmed`, stays on the new slot after reboot |
 | H5 | OTA update to an image that fails the self-check (test build with a forced failure) | `self-check failed, rolling back`, previous slot boots, config still readable (via `blob_prev` / core keys) |
 | H6 | OTA update to an image that crashes during start-up | bootloader returns to the previous slot (image never confirmed) |
@@ -110,6 +110,51 @@ Bench, ~10 cm, 2 dBm, FAST unless noted, no SD card. `lora drop <pct>` simulates
 | T3-12 | Frame of another `net_id` (other network key, stage 4) | dropped, `rx_other_net` grows, no neighbour | stage 4 |
 | T3-13 | v1 board next to a v2 board | `rx_version` grows, nothing joins | not run |
 | T3-14 | Long run: 1 h idle joined | no re-join, offline 0 | not run |
+
+## Power failures (settings must survive)
+
+| # | Check | Expected |
+|---|-------|----------|
+| B1 | Battery run-down: board on a battery (no USB) until it switches off, 3 times in a row, survey on | settings unchanged after recharging; boot log shows `power-on with low battery … not counted` during the run-down |
+| B2 | 5 × RESET with a battery below 3.7 V and no USB | no recovery mode, no factory reset |
+| B3 | 5 × RESET on USB power | factory reset with backup; wizard offers restore; restore works |
+| B4 | Unreadable NVS (test: write garbage over the NVS partition with esptool) | boot log `NVS partition unreadable … raw copy kept`; System page banner; flash journal off; `esptool read-flash 0x16000 0xA000` equals the garbage written; discard re-enables the journal |
+| B5 | Power cut during a settings save (unplug right after Apply, 10 times) | settings either old or new, never defaults |
+
+## Web access rules
+
+Automated: `LORA_WEB_PASS=… tools/web_security_test.py <host> --other-ip <second local address> [--long]` (the password is read from the environment and never printed).
+
+| # | Check | Expected | Result |
+|---|-------|----------|--------|
+| W1 | `/api/status` without login; any JSON answer | 401; `"api":1` and `X-API-Version: 1` | ✓ |
+| W2 | `/api/setup` on a configured device (logged in / not) | 403 / 401; the System page has no "run setup again" | ✓ |
+| W3 | Numbers: `sf` 263 and 7.5, `power_dbm` 20 and 1, `sf` with profile FAST, `freq_hz` 10¹², `duty_limit` 3, `ap_channel` 14 and "6", `ap_max_conn` −1, `timeout_s` 5, link test size 32, survey interval 0 | 400 naming the field and its range; preset values equal to the profile accepted | ✓ |
+| W4 | WebSocket: upgrade with a session; status push; logout | 101; a status frame within 5 s; the server closes the socket, nothing more is sent | ✓ |
+| W5 | WebSocket upgrade without a session | 401 before the handshake (no 101) | ✓ |
+| W6 | 5 wrong passwords from one address, then the right one from the same address | 403 × 5, then 429 with `Retry-After` ≈ 30 s | ✓ |
+| W7 | During that lockout: login from another address | works | ✓ |
+| W8 | Second lockout of the same address (`--long`) | ≈ 60 s; after the pause the right password works and clears the counter | ✓ |
+
+Found while testing W4: in ESP-IDF 6 the URI handler is not called for the WebSocket handshake, so the status push had never reached the browser since stage 1 (the UI fell back to polling every 3 s). Fixed with the post-handshake callback.
+
+## Protocol versions
+
+| # | Check | Expected |
+|---|-------|----------|
+| V1 | SERVER `test_proto_v3` (v2..v3), CLIENT normal (v2) — "server updated first" | JOIN works, session `proto v2` on both; bulk test as before |
+| V2 | SERVER normal (v2), CLIENT `test_proto_v3` | JOIN works with v2 |
+| V3 | SERVER normal (v2), CLIENT `test_proto_v3only` | no JOIN; both show the mismatch within one BEACON interval: web banner, OLED `PROTO heard v3!=v2` / `v2!=v3`, `link show`; nothing silent |
+| V4 | Back to normal firmware on both | JOIN within 3 BEACON intervals, banner gone after 10 min (or at once after JOIN on the client) |
+
+## Core dump
+
+| # | Check | Expected |
+|---|-------|----------|
+| D1 | `debug crash confirm` (USB console) | panic, `Core dump has been saved to flash`, reboot; boot log `core dump of an earlier crash stored` | 
+| D2 | `coredump`, web System page, `/api/status` → `coredump` | present, size; System page shows download / erase |
+| D3 | Download `GET /api/system/coredump`, decode with the archived ELF of that build | backtrace ends in `console.c` (the test crash) |
+| D4 | Erase | `present:false`; next boot without the message |
 
 ## Stage 4: encryption (planned checks)
 

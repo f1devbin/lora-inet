@@ -49,6 +49,8 @@ The tunnel is good enough for messengers (text), e-mail, SSH and light text page
 | Radio | SX1278, 433 MHz band (410–525 MHz) |
 | Display | SSD1306 128×64, I²C |
 
+Where to buy: [LILYGO store — LoRa32 / T3](https://lilygo.cc/products/lora3?variant=42476923879605) (choose the 433 MHz variant).
+
 Pin map, revisions and how to check your board: [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ## Quick start
@@ -86,6 +88,11 @@ The management access point stays on in every role. On a SERVER it can be switch
 
 The generated password is created once (first start or factory reset) and stored in NVS; reboots and firmware updates do not change it (settings are migrated between firmware versions, never reset). Passwords you set (web UI or USB) are stored permanently. For your own builds you can replace the random first-boot password with a fixed one in `src/config_local.h` (template `src/config_local.example.h`) or `platformio_override.ini` — both are git-ignored. It applies when a device starts with empty config (install with `--erase`, or after a factory reset).
 
+### Updating boards
+
+- **Order: server first, then the clients.** The protocol version is checked at JOIN; each firmware also understands the previous version, so an updated server keeps serving old clients. Do not skip a protocol version while an older board is still in use. A mismatch is shown on the display (`PROTO S v3 C v2`) and as a banner in the web UI. Details: [docs/PROTOCOL.md](docs/PROTOCOL.md#versions-and-compatibility).
+- `tools/flash.sh` keeps a copy of every flashed firmware (`firmware-archive/<version>-<sha>.elf/.bin`, not in git). Keep it: a crash dump downloaded from a board can only be decoded with the ELF of exactly that build.
+
 ### Boards flashed with 0.4.0 or older
 
 Partition table B (two 1.8 MB OTA slots, coredump, statistics) replaced table A after 0.4.0-stage3. A board with table A keeps its settings only if it is migrated with `tools/migrate_partitions.sh <port> <full-backup.bin>` (make the backup with `esptool read-flash 0 ALL`, export the survey journal with `tools/survey_dump.py <backup> --layout a`). Plain `tools/flash.sh` on a table-A board would leave old data inside the enlarged NVS, and the firmware would then erase the NVS. Details: [docs/HARDWARE.md](docs/HARDWARE.md#flash-layout).
@@ -120,6 +127,11 @@ Dangerous changes — role, AP name/password/channel, turning the management AP 
 Passwords are printed only by an explicit `show` command, never in the boot log. Recovery mode over USB: `./venv/bin/python tools/quick_reset.py <port> 3`.
 
 **Full reset.** Press **RESET 5 times** (each within 10 s after start), or System → Factory reset, or `factory-reset confirm` over USB. Note: flashing and opening a serial monitor also reset the board; several such resets in quick succession count as presses.
+
+**Settings are never lost by a reset or a power failure:**
+- Power-ons with a battery below 3.7 V do not count as RESET presses: a dying battery switches the board on and off repeatedly, and before 0.4.1 five such cycles performed a factory reset. Use the RESET sequence on USB power or with a charged battery.
+- Every factory reset keeps the previous settings as a backup. After the reset the setup wizard shows why it happened and offers **Restore previous settings** (console: `config backup`, `config restore-backup confirm`). A completed new setup discards the backup.
+- If the settings storage cannot be read after a power failure, its raw copy is kept in the survey journal partition before it is formatted (System page and boot log show this; read it with `esptool read-flash 0x16000 0xA000`).
 
 ## Scenario: summer house ↔ home with Home Assistant *(planned, stages 5–7)*
 

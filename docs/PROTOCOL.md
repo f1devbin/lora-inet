@@ -125,12 +125,26 @@ With a limit (10 % or 1 % per sliding hour) both sides keep 1/10 of the budget a
 
 | Frame | Payload |
 |-------|---------|
-| `JOIN_REQ` (17 + name) | `mac[6]` · `nonce[8]` · `services` (1: bit 0 tunnel, bit 1 data) · `first_seq` (2, the client's first data seq) · `name` (0–16) |
-| `JOIN_RESP` (25) | `client_mac[6]` · `server_mac[6]` · `nonce[8]` (echo) · `slot` (1) · `boot_id` (2) · `first_seq` (2, the server's first data seq) |
+| `JOIN_REQ` (19 + name) | `mac[6]` · `nonce[8]` · `services` (1: bit 0 tunnel, bit 1 data) · `first_seq` (2, the client's first data seq) · `proto_cur` (1) · `proto_min` (1) · `name` (0–16) |
+| `JOIN_RESP` (29) | `client_mac[6]` · `server_mac[6]` · `nonce[8]` (echo) · `slot` (1) · `boot_id` (2) · `first_seq` (2, the server's first data seq) · `proto` (1, agreed version) · `server_cur` (1) · `server_min` (1) · `result` (1: 0 = joined, 1 = refused, no common protocol version) |
 
 - A searching client sends `JOIN_REQ` after hearing the server (any frame), with 30–300 ms random delay; retries every 2–5 s **repeat the nonce and `first_seq`**, so the server answers a repeated request without resetting a session it may already use. A new attempt (after losing the server or a reboot) uses a new nonce and resets the session.
 - The server assigns a 1-byte slot; slot ↔ MAC table (16 entries) is kept in NVS, so a client gets the same slot after reboots.
 - Searching: the client listens on its profile for max(45 s, 3 × BEACON interval + 5 s), then on the **rescue channel** for 70 s, then again on its profile.
+
+## Versions and compatibility
+
+Rule: a firmware understands its **current and the previous** protocol version at least for JOIN, status, profile change and (from stage 6) OTA, so boards in the field can be updated one by one. Each firmware declares `PROTO_MIN..PROTO_VERSION` (now 2..2: there are no v1 boards in the field).
+
+- The header carries the version of each frame. Neighbour frames (`BEACON`, `PING`, `PONG`) and `JOIN_REQ` are sent in the sender's `PROTO_MIN`, so older devices in range can read them.
+- `JOIN_REQ` carries the client's `proto_cur`/`proto_min`; the server agrees on min(client cur, server cur) if that is ≥ both minimums and writes it into `JOIN_RESP`. All frames of the session use the agreed version.
+- No common version: the server answers `JOIN_RESP` with `result` = 1 and its own range; the client stops retrying for 60 s. Both show the mismatch (web banner, OLED `PROTO S vX C vY`, `link show`) for 10 min instead of failing silently. (While all versions share one frame layout, a JOIN_REQ the server can decode always has a common version; the refusal is the guard for a future layout change.)
+- A frame with our magic and a version outside our range cannot be decoded; its version is still read from the first byte and reported ("heard frames of protocol vN"). This is what a user sees when the versions do not overlap at all.
+- While the frame layout of a newer version is identical, decoding accepts every version in range with the same code; a version that changes the layout adds a decode branch for the previous one.
+
+**Update order: server first, then the clients.** The new server still speaks the previous version, so old clients keep working; the clients are then updated one by one (later over OTA through the server, which also needs the previous version). An updated client next to an old server works as well, but updating the server first keeps OTA available for everybody. Never skip a version (v2 → v4) while a board on v2 is still in the field.
+
+Test builds `test_proto_v3` (understands v2..v3) and `test_proto_v3only` (v3 only) in `platformio.ini` check this on the bench (TESTPLAN V1–V3).
 
 ## Profile change (stage 3)
 

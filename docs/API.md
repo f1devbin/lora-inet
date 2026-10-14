@@ -17,9 +17,9 @@ Source of truth: `src/web/web.c` (routes and handlers), `src/app/status.c` (`sta
   `Set-Cookie: sid=<32 hex chars>; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` and returns the `send_ok` body.
 - Session lifetime 12 h (server side and cookie). At most 4 sessions; a new login reuses a free/expired slot, otherwise evicts the oldest session.
 - In recovery mode (3 quick RESET presses) the board's own recovery password is accepted in addition to the web password.
-- **Lockout:** 5 failed logins → all logins rejected for 30 s with `429 {"error":"too many attempts, wait 30 s"}`. The counter is global (not per client) and resets on a successful login.
+- **Lockout per client address:** 5 wrong passwords from one address → that address is locked for 30 s, every further lockout of the same address doubles the pause (up to 16 min); 1 h without failures resets it, a correct password clears it. Answer while locked: `429 {"error":"too many wrong passwords from this device, wait <n> s"}` with header `Retry-After: <n>`. Other addresses are not affected. If more than 30 wrong passwords per minute arrive device-wide, addresses that already failed are slowed to 60 s; addresses without failures never are. The same counter covers `/api/security/password` and `/api/security/netkey/show`.
 - Wrong password: `403 {"error":"wrong password"}`.
-- All sessions are invalidated by: password change, completed `/api/setup`.
+- All sessions are invalidated by: password change, completed `/api/setup`. Invalidating a session also closes its WebSocket.
 - Endpoints that need **no** session: `GET /`, `POST /api/login`, `POST /api/logout`, `GET /captive-portal/api`, the OS probe URLs. All other endpoints return `401 {"error":"login required"}` without a valid `sid` cookie.
 
 ### 1.2 Response formats
@@ -122,7 +122,7 @@ Body (all optional; only present keys change; unknown keys ignored):
 | `ap_mgmt_off` | bool | allowed only if resulting role is SERVER and a router SSID is stored |
 | `antenna_ok` | bool | |
 | `lora` | object | see below |
-| `timeout_s` | int | confirm timeout 60..1800, default 300 (out-of-range values silently fall back to 300) |
+| `timeout_s` | int | confirm timeout 60..1800, default 300 when absent; out of range → 400 |
 
 `lora` object:
 
@@ -135,13 +135,15 @@ Body (all optional; only present keys change; unknown keys ignored):
 | `cr` | int | 5..8 — **CUSTOM only** |
 | `preamble` | int | ≥ 6 — **CUSTOM only** |
 | `sync_word` | int | 0..255 |
-| `power_dbm` | int | 2..17; values > 17 are clamped to 17 |
+| `power_dbm` | int | 2..17 (2..20 accepted together with `high_power: true`, which sets 20 anyway); out of range → 400 |
 | `high_power` | bool | true forces `power_dbm` = 20 |
 | `duty_limit` | int | 0 = off, 1 = 10 %, 2 = 1 % |
 | `ping_s` | int | 0 (off) or 2..255 |
 | `beacon_s` | int | 0 (off) or 5..255 |
 
-Fixed profiles override SF/BW/CR/preamble: FAST SF7/500 kHz/4-5, BALANCED SF8/250 kHz/4-5, RANGE SF10/125 kHz/4-5, preamble 8. Values sent for those keys with a non-CUSTOM profile are ignored silently.
+Fixed profiles define SF/BW/CR/preamble: FAST SF7/500 kHz/4-5, BALANCED SF8/250 kHz/4-5, RANGE SF10/125 kHz/4-5, preamble 8. With a fixed profile these keys may be sent only with exactly those values; other values → `400 {"error":"sf, bw_hz, cr and preamble can only be changed with profile CUSTOM"}`.
+
+**Number validation:** every numeric field must be a JSON number with an integer value inside its range; it is checked before any conversion. Otherwise `400 {"error":"<field> must be an integer <min>..<max>"}` (strings, fractions and values like `sf: 263` are rejected, nothing is truncated or clamped).
 
 Response of **preview**:
 ```
@@ -162,7 +164,7 @@ No body. `send_ok`. Error: `409 {"error":"nothing to confirm"}`.
 No body. Restores last-known-good and reboots (~0.5 s after the response). Response `send_ok` with `reboot_required:true`. Error: `404 {"error":"no previous settings stored"}`.
 
 ### POST /api/setup — auth
-First-run wizard; one-shot save of everything. Not blocked after setup is done.
+First-run wizard; one-shot save of everything. **Only on a device that is not set up yet** (first start or after a factory reset): on a configured device `403 {"error":"device is already set up: use the settings pages, or a factory reset to run the setup again"}`.
 
 - `{"skip":true}` — only marks setup as done. Response `send_ok`.
 - Otherwise: every field of `/api/apply` (same validation), plus:
@@ -198,6 +200,14 @@ Objects marked *(cond.)* are present only under the stated condition.
 
 ```
 api                 int      1
+reset_backup        object   settings kept before the last factory reset
+  present           bool
+  reason            str      why the reset happened (e.g. "5 quick power-on / RESET presses (battery 4.05 V)")
+  storage_rescued   bool     the settings storage was unreadable; its raw copy is in the survey partition
+coredump            object   crash dump of an earlier crash
+  present           bool
+  size              int      bytes
+  reason            str      panic reason if the dump contains it, else ""
 id                  str      device ID (derived from the base MAC)
 mac                 str      base MAC, "XX:XX:XX:XX:XX:XX"
 role                str      SERVER | CLIENT
@@ -280,6 +290,15 @@ link
     idle_max_ms     int
     switch_in_ms    int      ms until a pending profile switch, -1 = none
     joins, rescue_beacons, duty_waits, join_dups, early_misses   int
+    proto           object   protocol versions
+      version       int      own current version
+      min           int      oldest version understood
+      problem       object|null   recent version problem (shown 10 min):
+        kind        str      "server_refused" (CLIENT: no common version with the server) |
+                             "client_refused" (SERVER: a client's JOIN refused) | "heard" (frames of a version we cannot decode)
+        peer_version, peer_min  int
+        peer_id     str      (refusals) peer ID
+        age_s       int
     sessions        array    one entry per MAC session (SERVER: each client; CLIENT: its server session)
       id            str      peer ID, 12 hex chars
       slot          int
@@ -288,6 +307,7 @@ link
       missed        int      turns without answer, total
       stale         int      stale frames received
       probes        int      bare POLLs after an unanswered turn
+      proto         int      protocol version agreed in JOIN
       duty_held     int      packets held back for lack of airtime
       idle_ms       int
       queued        int      packets waiting
@@ -358,11 +378,11 @@ Note: top-level `role` is only ever `SERVER`/`CLIENT`; `RELAY` can only appear i
 
 ## 6. WebSocket /ws
 
-- `GET /ws` with WebSocket upgrade. Auth: the `sid` cookie on the handshake (browsers send it on same-origin upgrades). Without a valid session the handshake is refused (connection closed, no JSON error).
+- `GET /ws` with WebSocket upgrade. Auth: the `sid` cookie on the handshake (browsers send it on same-origin upgrades). Without a valid session the upgrade is refused **before** the handshake with `401 {"error":"login required"}`.
 - Max 4 concurrent WebSocket clients; further handshakes are refused.
 - Push: the status task builds the same JSON as `GET /api/status` and sends it as one text frame to every connected client **once per second** (`vTaskDelay(1000 ms)` loop).
 - Client→server frames are read and discarded; frames > 256 bytes close the connection.
-- The session is checked only at the handshake. A socket that is already open keeps receiving pushes after logout, password change or session expiry until it is closed.
+- The session is checked again before every push: after logout, password change or session expiry the server closes the socket and sends nothing more.
 
 ---
 
@@ -370,7 +390,7 @@ Note: top-level `role` is only ever `SERVER`/`CLIENT`; `RELAY` can only appear i
 
 ### POST /api/link/test — auth
 Starts a PING series to the current peer. Body: `count` (int, 1..500, default 1), `size` (int, frame bytes 38..255, default 38). Response `send_ok`; results appear in `/api/status` → `link.test`.
-Errors (all `409`): `"count must be 1..500"`, `"frame size must be 32..255 bytes"` (text says 32, real minimum is 38), `"TX disabled: antenna not confirmed"`, `"a link test is already running"`, `"no peer heard yet (wait for its BEACON)"`.
+Errors: `400 {"error":"count must be an integer 1..500"}` / `"size must be an integer 38..255"`; `409` for `"TX disabled: antenna not confirmed"`, `"a link test is already running"`, `"no peer heard yet (wait for its BEACON)"`.
 
 ### POST /api/neighbours/favorite — auth
 Body: `id` (str, 12 hex chars, required), `fav` (bool, default true). Adds/removes the device in the favorites list (max 16, saved directly). Response `send_ok`. Errors: `400 {"error":"id must be 12 hex characters"}`, `409 {"error":"favorites list is full (16)"}`, `500`.
@@ -434,7 +454,20 @@ Explicit reveal of the network key (to copy it to the other device). Body: `pass
 No body. Response `send_ok` (`reboot_required:false`), reboot ~1 s later.
 
 ### POST /api/system/factory-reset — auth
-Body: `{"confirm":"RESET"}` (exact). Erases the configuration, response `send_ok` with `reboot_required:true`, reboot ~1 s later. Errors: `400`, `500 {"error":"erase failed"}`.
+Body: `{"confirm":"RESET"}` (exact). Erases the configuration (the previous settings are kept as a restorable backup), response `send_ok` with `reboot_required:true`, reboot ~1 s later. Errors: `400`, `500 {"error":"erase failed"}`.
+
+### POST /api/setup/restore — auth
+Restores the settings kept before the last factory reset. Only while the device is not set up (403 otherwise); `404` if there is no backup, `500` if it cannot be decoded. On success all sessions are logged out and the device reboots (`send_ok` with `reboot_required:true`); log in with the previous password.
+
+### POST /api/system/backup/discard — auth
+Discards the backup and a rescued raw copy of the settings storage. `send_ok`; `reboot_required:true` (and a reboot) if a rescued copy was discarded, so the survey journal gets its partition back.
+
+### GET /api/system/coredump — auth
+Downloads the stored crash dump (ELF image as written by ESP-IDF, `application/octet-stream`, `coredump.elf`). `404 {"error":"no core dump stored"}` if there is none. Decode on a PC with the ELF of exactly the firmware that crashed (kept by `tools/flash.sh` in `firmware-archive/`):
+`esp-coredump --chip esp32 info_corefile -t raw -c coredump.elf firmware-archive/<version>-<sha>.elf`.
+
+### POST /api/system/coredump/erase — auth
+Erases the stored dump. Response `send_ok`. Errors: `500 {"error":"erase failed"}`.
 
 ---
 

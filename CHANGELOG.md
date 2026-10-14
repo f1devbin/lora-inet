@@ -23,7 +23,25 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Crypto plan: AES-128-CCM (8-byte tag) + hop tag + X25519 JOIN instead of AES-128-GCM.
 - Link test frame size is the on-air size, 38–255 B.
 
+### Fixed — settings lost when the battery ran flat (0.4.1)
+- A dying battery switches the board on and off repeatedly; the quick-reset guard counted those power-ons as RESET presses and performed a factory reset after five. Power-ons with a battery below 3.7 V are no longer counted.
+- Every factory reset keeps the previous settings as a backup; the setup wizard offers to restore them (`POST /api/setup/restore`, console `config restore-backup confirm`).
+- An unreadable settings storage is no longer formatted silently: a raw copy is kept in the survey partition and the reason is shown.
+- Purchase link for the boards in the README.
+
+### Security
+- `/api/setup` only on a device that is not set up (403 otherwise); the System page no longer re-runs the wizard.
+- Wrong-password lockout per client address with a growing pause (30 s, doubling to 16 min) instead of a global lockout; also for password change and key reveal.
+- WebSocket: refused without a session before the handshake (401); logout, password change and expiry close the socket.
+- Numeric request fields validated before conversion: out of range / not an integer → 400 (no truncation, no clamping); preset radio parameters with a fixed profile must match it.
+
+### Added — compatibility and diagnostics
+- Protocol version negotiation in JOIN (current + previous version rule), refusal with both version ranges, mismatch shown in the web UI, on the OLED and in `link show`. Test builds `test_proto_v3`, `test_proto_v3only`.
+- Core dumps: `GET /api/system/coredump`, `POST /api/system/coredump/erase`, status field, System page, console `coredump [erase]`, `debug crash confirm` (test). `tools/flash.sh` archives the flashed ELF/bin.
+- `tools/web_security_test.py` (TESTPLAN W1–W8).
+
 ### Fixed
+- WebSocket status push never reached the browser on ESP-IDF 6 (handler not called for the handshake); the UI had been polling.
 - Repeated JOIN_REQ reset a session in use (packets lost silently).
 - Late answers to a previous turn were counted for the current one (tries burnt, turn cut short).
 - ARQ age counted from the push, so frames waiting for airtime expired unsent.
