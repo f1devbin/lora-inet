@@ -12,6 +12,8 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 
 # HTTP server
 CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y   # refuse /ws without a session before 101
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y  # register the socket (the handler is not called for the handshake)
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 
 # lwIP: routing + NAPT for the tunnel (used from stage 6)

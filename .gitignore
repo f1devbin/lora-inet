@@ -37,3 +37,7 @@ tests/host/test_config_migrate
 tests/host/test_lora_params
 tests/host/test_link
 tests/host/test_transport
+sdkconfig.test_*
+
+# Flashed builds (ELF needed to decode crash dumps)
+firmware-archive/

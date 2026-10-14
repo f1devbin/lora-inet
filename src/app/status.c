@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "app/config.h"
+#include "app/coredump.h"
 #include "app/health.h"
 #include "app/recovery.h"
 #include "app/safe_apply.h"
@@ -143,6 +144,18 @@ cJSON *status_to_json(const dev_status_t *st)
         return NULL;
     }
     cJSON_AddNumberToObject(root, "api", WEB_API_VERSION);   // also pushed over the WebSocket
+    coredump_info_t cd;
+    coredump_get(&cd);
+    cJSON *cdj = cJSON_AddObjectToObject(root, "coredump");
+    cJSON_AddBoolToObject(cdj, "present", cd.present);
+    cJSON_AddNumberToObject(cdj, "size", cd.size);
+    cJSON_AddStringToObject(cdj, "reason", cd.reason);
+    char bak[96];
+    cJSON *bk = cJSON_AddObjectToObject(root, "reset_backup");
+    bool has_bak = config_backup_info(bak, sizeof(bak));
+    cJSON_AddBoolToObject(bk, "present", has_bak);
+    cJSON_AddStringToObject(bk, "reason", has_bak ? bak : "");
+    cJSON_AddBoolToObject(bk, "storage_rescued", config_nvs_rescued());
     uint8_t mac[6];
     char mac_str[18];
     config_mac(mac);
@@ -271,6 +284,25 @@ cJSON *status_to_json(const dev_status_t *st)
     cJSON_AddNumberToObject(m, "duty_waits", ms.duty_waits);
     cJSON_AddNumberToObject(m, "join_dups", ms.join_dups);
     cJSON_AddNumberToObject(m, "early_misses", ms.early_misses);
+    cJSON *pv = cJSON_AddObjectToObject(m, "proto");
+    cJSON_AddNumberToObject(pv, "version", ms.proto_cur);
+    cJSON_AddNumberToObject(pv, "min", ms.proto_min);
+    if (ms.proto.kind == MAC_PROTO_OK) {
+        cJSON_AddNullToObject(pv, "problem");
+    } else {
+        static const char *const kinds[] = { "", "server_refused", "client_refused", "heard" };
+        cJSON *pp = cJSON_AddObjectToObject(pv, "problem");
+        cJSON_AddStringToObject(pp, "kind", kinds[ms.proto.kind]);
+        cJSON_AddNumberToObject(pp, "peer_version", ms.proto.peer_cur);
+        cJSON_AddNumberToObject(pp, "peer_min", ms.proto.peer_min);
+        if (ms.proto.kind != MAC_PROTO_HEARD) {
+            char pid[13];
+            snprintf(pid, sizeof(pid), "%02X%02X%02X%02X%02X%02X", ms.proto.mac[0], ms.proto.mac[1], ms.proto.mac[2],
+                     ms.proto.mac[3], ms.proto.mac[4], ms.proto.mac[5]);
+            cJSON_AddStringToObject(pp, "peer_id", pid);
+        }
+        cJSON_AddNumberToObject(pp, "age_s", ms.proto.age_s);
+    }
     cJSON *sa = cJSON_AddArrayToObject(m, "sessions");
     for (int i = 0; i < ms.n; i++) {
         const mac_session_info_t *x = &ms.s[i];
@@ -284,6 +316,7 @@ cJSON *status_to_json(const dev_status_t *st)
         cJSON_AddNumberToObject(o, "missed", x->missed_total);
         cJSON_AddNumberToObject(o, "stale", x->stale_rx);
         cJSON_AddNumberToObject(o, "probes", x->probes);
+        cJSON_AddNumberToObject(o, "proto", x->proto);
         cJSON_AddNumberToObject(o, "duty_held", x->duty_held);
         cJSON_AddNumberToObject(o, "idle_ms", x->idle_ms);
         cJSON_AddNumberToObject(o, "queued", x->queued);

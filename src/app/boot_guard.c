@@ -36,7 +36,7 @@ static uint8_t read_count(void)
     return v;
 }
 
-boot_mode_t boot_guard_check(void)
+boot_mode_t boot_guard_check(uint32_t bat_mv)
 {
     esp_reset_reason_t reason = esp_reset_reason();
     // Only user-triggered resets count: power cycling or the EN/RESET button.
@@ -46,13 +46,26 @@ boot_mode_t boot_guard_check(void)
         return BOOT_NORMAL;
     }
 
+    // Battery present (2.5..4.3 V reads as a cell) and low: power-ons come from the battery,
+    // not from the user. Without a battery the charger output (~4.2 V) is measured.
+    if (bat_mv >= 2500 && bat_mv < BOOT_GUARD_MIN_MV) {
+        write_count(0);
+        ESP_LOGW(TAG, "power-on with low battery (%lu mV): not counted as a quick reset", (unsigned long)bat_mv);
+        return BOOT_NORMAL;
+    }
     uint8_t count = read_count() + 1;
     ESP_LOGI(TAG, "quick reset %u (recovery at %u, factory reset at %u)", count, BOOT_GUARD_RECOVERY,
              BOOT_GUARD_RESETS);
     if (count >= BOOT_GUARD_RESETS) {
         write_count(0);
         ESP_LOGW(TAG, "%u quick resets: FACTORY RESET", count);
-        esp_err_t err = config_factory_reset();
+        char why[80];
+        if (bat_mv >= 2500 && bat_mv <= 4300) {
+            snprintf(why, sizeof(why), "%u quick power-on / RESET presses (battery %.2f V)", count, bat_mv / 1000.0);
+        } else {
+            snprintf(why, sizeof(why), "%u quick power-on / RESET presses", count);
+        }
+        esp_err_t err = config_factory_reset(why);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "factory reset failed: %s", esp_err_to_name(err));
         }

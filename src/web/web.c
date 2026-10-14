@@ -26,9 +26,12 @@
 #include "hw/sdcard.h"
 #include "link/link.h"
 #include <dirent.h>
+#include <math.h>
+#include "lwip/sockets.h"
 #include <sys/stat.h>
 #include <sys/time.h>
 #include "radio/radio_ctl.h"
+#include "app/coredump.h"
 
 static const char *TAG = "web";
 
@@ -39,8 +42,13 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 #define MAX_SESSIONS      4
 #define SESSION_TTL_US    (12LL * 3600 * 1000000)
 #define TOKEN_HEX_LEN     32
-#define LOGIN_MAX_FAILS   5
-#define LOGIN_LOCKOUT_US  (30LL * 1000000)
+#define LOGIN_MAX_FAILS   5                        // per client, then a lockout
+#define LOCKOUT_BASE_US   (30LL * 1000000)         // 30 s, doubled for every further lockout
+#define LOCKOUT_MAX_LEVEL 5                        // up to 16 min
+#define FAIL_FORGET_US    (3600LL * 1000000)       // a client without failures for 1 h starts over
+#define FAIL_SLOTS        8
+#define GLOBAL_FAILS      30                       // failures per minute on the whole device ...
+#define GLOBAL_WINDOW_US  (60LL * 1000000)         // ... throttle clients that already failed
 #define MAX_WS_CLIENTS    4
 #define STA_TEST_MS       15000
 #define PORTAL_URL        "http://" NET_MGMT_IP_STR "/"
@@ -54,8 +62,20 @@ static httpd_handle_t    s_server;
 static SemaphoreHandle_t s_lock;
 static session_t         s_sessions[MAX_SESSIONS];
 static int               s_ws_fds[MAX_WS_CLIENTS];
-static int               s_login_fails;
-static int64_t           s_lockout_until;
+static char              s_ws_tok[MAX_WS_CLIENTS][TOKEN_HEX_LEN + 1];   // session of each WebSocket
+
+// Password failures per client address: a wrong password from one device must not lock
+// the owner out on another one.
+typedef struct {
+    uint32_t ip;
+    uint8_t  fails;
+    uint8_t  level;      // lockouts so far (pause doubles)
+    int64_t  until;      // locked until
+    int64_t  last;       // last failure
+} fail_t;
+static fail_t            s_fail[FAIL_SLOTS];
+static int64_t           s_global_fail_us[GLOBAL_FAILS];
+static int               s_global_fail_pos;
 
 // ---------------------------------------------------------------- helpers
 
@@ -181,6 +201,25 @@ static bool json_num(const cJSON *j, const char *key, double *out)
     return true;
 }
 
+// Integer field validated before any cast. Returns 0 if absent, 1 if valid (*out set),
+// -1 if present but not an integer in [min, max]; then *err describes it for a 400 reply.
+static int json_int(const cJSON *j, const char *key, long min, long max, long *out, const char **err)
+{
+    static char msg[96];
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);
+    if (!v) {
+        return 0;
+    }
+    double d = cJSON_IsNumber(v) ? v->valuedouble : NAN;
+    if (!isfinite(d) || d != floor(d) || d < (double)min || d > (double)max) {
+        snprintf(msg, sizeof(msg), "%s must be an integer %ld..%ld", key, min, max);
+        *err = msg;
+        return -1;
+    }
+    *out = (long)d;
+    return 1;
+}
+
 static bool json_bool(const cJSON *j, const char *key, bool *out)
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);
@@ -209,6 +248,107 @@ static bool ct_equal(const char *a, const char *b)
         diff |= (uint8_t)(a[i] ^ b[i]);
     }
     return diff == 0;
+}
+
+static uint32_t client_ip(httpd_req_t *req)
+{
+    struct sockaddr_in6 a;
+    socklen_t len = sizeof(a);
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&a, &len) != 0) {
+        return 0;
+    }
+    if (a.sin6_family == AF_INET) {
+        return ((struct sockaddr_in *)&a)->sin_addr.s_addr;
+    }
+    return a.sin6_addr.un.u32_addr[3];   // IPv4-mapped IPv6
+}
+
+static fail_t *fail_find(uint32_t ip, bool create, int64_t now)
+{
+    fail_t *victim = &s_fail[0];
+    for (int i = 0; i < FAIL_SLOTS; i++) {
+        fail_t *f = &s_fail[i];
+        if (f->ip == ip && (f->fails || f->level || f->until)) {
+            if (now - f->last > FAIL_FORGET_US && now >= f->until) {
+                memset(f, 0, sizeof(*f));   // forgiven
+                return create ? (f->ip = ip, f) : NULL;
+            }
+            return f;
+        }
+        if (f->last < victim->last && now >= f->until) {
+            victim = f;
+        }
+    }
+    if (!create) {
+        return NULL;
+    }
+    memset(victim, 0, sizeof(*victim));   // least recently failed, not locked
+    victim->ip = ip;
+    return victim;
+}
+
+// Remaining lockout for this client in seconds (0 = may try). Clients that never failed are
+// never throttled, so an attacker cannot lock the owner out.
+static uint32_t auth_wait_s(httpd_req_t *req)
+{
+    int64_t now = esp_timer_get_time();
+    uint32_t ip = client_ip(req);
+    uint32_t wait = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    fail_t *f = fail_find(ip, false, now);
+    if (f && now < f->until) {
+        wait = (uint32_t)((f->until - now) / 1000000) + 1;
+    } else if (f) {
+        int recent = 0;
+        for (int i = 0; i < GLOBAL_FAILS; i++) {
+            recent += s_global_fail_us[i] && now - s_global_fail_us[i] < GLOBAL_WINDOW_US;
+        }
+        if (recent >= GLOBAL_FAILS) {
+            wait = 60;   // many failures device-wide: slow down clients that failed too
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return wait;
+}
+
+static void auth_result(httpd_req_t *req, bool ok)
+{
+    int64_t now = esp_timer_get_time();
+    uint32_t ip = client_ip(req);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (ok) {
+        fail_t *f = fail_find(ip, false, now);
+        if (f) {
+            memset(f, 0, sizeof(*f));
+        }
+    } else {
+        fail_t *f = fail_find(ip, true, now);
+        f->last = now;
+        if (++f->fails >= LOGIN_MAX_FAILS) {
+            f->fails = 0;
+            f->until = now + (LOCKOUT_BASE_US << f->level);
+            if (f->level < LOCKOUT_MAX_LEVEL) {
+                f->level++;
+            }
+        }
+        s_global_fail_us[s_global_fail_pos] = now;
+        s_global_fail_pos = (s_global_fail_pos + 1) % GLOBAL_FAILS;
+    }
+    xSemaphoreGive(s_lock);
+    if (!ok) {
+        esp_ip4_addr_t a = { .addr = ip };
+        ESP_LOGW(TAG, "wrong password from " IPSTR, IP2STR(&a));
+    }
+}
+
+static esp_err_t send_locked(httpd_req_t *req, uint32_t wait_s)
+{
+    char m[80];
+    snprintf(m, sizeof(m), "too many wrong passwords from this device, wait %lu s", (unsigned long)wait_s);
+    char ra[12];
+    snprintf(ra, sizeof(ra), "%lu", (unsigned long)wait_s);
+    httpd_resp_set_hdr(req, "Retry-After", ra);
+    return send_error(req, "429 Too Many Requests", m);
 }
 
 static bool password_ok(const char *pw)
@@ -326,6 +466,39 @@ static void session_create(char out[TOKEN_HEX_LEN + 1])
     xSemaphoreGive(s_lock);
 }
 
+static bool token_valid_locked(const char *token, int64_t now)
+{
+    if (strlen(token) != TOKEN_HEX_LEN) {
+        return false;
+    }
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        if (s_sessions[i].expires > now && strcmp(s_sessions[i].token, token) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Closes every WebSocket whose session no longer exists (logout, password change, expiry).
+static void ws_close_invalid(void)
+{
+    int close_fds[MAX_WS_CLIENTS];
+    int n = 0;
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_WS_CLIENTS; i++) {
+        if (s_ws_fds[i] >= 0 && !token_valid_locked(s_ws_tok[i], now)) {
+            close_fds[n++] = s_ws_fds[i];
+            s_ws_fds[i] = -1;
+            memset(s_ws_tok[i], 0, sizeof(s_ws_tok[i]));
+        }
+    }
+    xSemaphoreGive(s_lock);
+    for (int i = 0; i < n; i++) {
+        httpd_sess_trigger_close(s_server, close_fds[i]);
+    }
+}
+
 void web_logout_all(void)
 {
     if (!s_lock) {
@@ -334,6 +507,7 @@ void web_logout_all(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     memset(s_sessions, 0, sizeof(s_sessions));
     xSemaphoreGive(s_lock);
+    ws_close_invalid();
 }
 
 #define REQUIRE_AUTH(req)                                                   \
@@ -383,9 +557,9 @@ static esp_err_t h_not_found(httpd_req_t *req, httpd_err_code_t err)
 
 static esp_err_t h_login(httpd_req_t *req)
 {
-    int64_t now = esp_timer_get_time();
-    if (now < s_lockout_until) {
-        return send_error(req, "429 Too Many Requests", "too many attempts, wait 30 s");
+    uint32_t wait = auth_wait_s(req);
+    if (wait) {
+        return send_locked(req, wait);
     }
     cJSON *j = read_json(req);
     if (!j) {
@@ -393,15 +567,10 @@ static esp_err_t h_login(httpd_req_t *req)
     }
     bool ok = password_ok(json_str(j, "password"));
     cJSON_Delete(j);
+    auth_result(req, ok);
     if (!ok) {
-        if (++s_login_fails >= LOGIN_MAX_FAILS) {
-            s_login_fails = 0;
-            s_lockout_until = now + LOGIN_LOCKOUT_US;
-        }
-        ESP_LOGW(TAG, "login failed");
         return send_error(req, "403 Forbidden", "wrong password");
     }
-    s_login_fails = 0;
     char token[TOKEN_HEX_LEN + 1];
     session_create(token);
     char cookie[96];
@@ -422,6 +591,7 @@ static esp_err_t h_logout(httpd_req_t *req)
             }
         }
         xSemaphoreGive(s_lock);
+        ws_close_invalid();   // the WebSocket of this session stops at once
     }
     httpd_resp_set_hdr(req, "Set-Cookie", "sid=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     return send_ok(req, false);
@@ -524,7 +694,6 @@ static void lora_desc(const app_config_t *c, char *out, size_t n)
 static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_config_t *cand, change_set_t *cs)
 {
     *cand = *cur;
-    double v;
     bool b;
 
     const char *role = json_str(j, "role");
@@ -558,17 +727,15 @@ static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_
         }
         strlcpy(cand->ap_pass, ap_pass, sizeof(cand->ap_pass));
     }
-    if (json_num(j, "ap_channel", &v)) {
-        if (v < 1 || v > 13) {
-            return "AP channel must be 1..13";
-        }
-        cand->ap_channel = (uint8_t)v;
+    const char *nerr = NULL;
+    long iv;
+    switch (json_int(j, "ap_channel", 1, 13, &iv, &nerr)) {
+    case -1: return nerr;
+    case 1: cand->ap_channel = (uint8_t)iv; break;
     }
-    if (json_num(j, "ap_max_conn", &v)) {
-        if (v < 1 || v > 8) {
-            return "AP max clients must be 1..8";
-        }
-        cand->ap_max_conn = (uint8_t)v;
+    switch (json_int(j, "ap_max_conn", 1, 8, &iv, &nerr)) {
+    case -1: return nerr;
+    case 1: cand->ap_max_conn = (uint8_t)iv; break;
     }
     if (json_bool(j, "ap_mgmt_off", &b)) {
         cand->ap_mgmt_off = b;
@@ -582,17 +749,23 @@ static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_
     }
     const cJSON *l = cJSON_GetObjectItemCaseSensitive(j, "lora");
     if (cJSON_IsObject(l)) {
-        if (json_num(l, "ping_s", &v)) {
-            if (v != 0 && (v < 2 || v > 255)) {
+        switch (json_int(l, "ping_s", 0, 255, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1:
+            if (iv == 1) {
                 return "keepalive PING interval must be 0 (off) or 2..255 s";
             }
-            cand->ping_interval_s = (uint8_t)v;
+            cand->ping_interval_s = (uint8_t)iv;
+            break;
         }
-        if (json_num(l, "beacon_s", &v)) {
-            if (v != 0 && (v < 5 || v > 255)) {
+        switch (json_int(l, "beacon_s", 0, 255, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1:
+            if (iv > 0 && iv < 5) {
                 return "BEACON interval must be 0 (off) or 5..255 s";
             }
-            cand->beacon_interval_s = (uint8_t)v;
+            cand->beacon_interval_s = (uint8_t)iv;
+            break;
         }
         lora_params_t p = cand->lora;
         const char *prof = json_str(l, "profile");
@@ -600,49 +773,67 @@ static const char *build_candidate(const cJSON *j, const app_config_t *cur, app_
         if (profile < 0) {
             return "unknown profile";
         }
-        if (json_num(l, "freq_hz", &v)) {
-            p.freq_hz = (uint32_t)v;
+        switch (json_int(l, "freq_hz", LORA_FREQ_MIN_HZ, LORA_FREQ_MAX_HZ, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: p.freq_hz = (uint32_t)iv; break;
+        }
+        // Radio parameters of a fixed profile come from the profile: values that differ are
+        // rejected instead of being dropped silently.
+        lora_params_t custom = p;
+        bool any_custom = false;
+        switch (json_int(l, "sf", 7, 12, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: custom.sf = (uint8_t)iv; any_custom = true; break;
+        }
+        switch (json_int(l, "bw_hz", 62500, 500000, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: {
+            int bw = lora_bw_from_hz((uint32_t)iv);
+            if (bw < 0) {
+                return "bw_hz must be 62500, 125000, 250000 or 500000";
+            }
+            custom.bw = (uint8_t)bw;
+            any_custom = true;
+            break;
+        }
+        }
+        switch (json_int(l, "cr", 5, 8, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: custom.cr = (uint8_t)iv; any_custom = true; break;
+        }
+        switch (json_int(l, "preamble", 6, 65535, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: custom.preamble = (uint16_t)iv; any_custom = true; break;
         }
         if (profile == LORA_PROFILE_CUSTOM) {
-            if (json_num(l, "sf", &v)) {
-                p.sf = (uint8_t)v;
-            }
-            if (json_num(l, "bw_hz", &v)) {
-                int bw = lora_bw_from_hz((uint32_t)v);
-                if (bw < 0) {
-                    return "unsupported bandwidth";
-                }
-                p.bw = (uint8_t)bw;
-            }
-            if (json_num(l, "cr", &v)) {
-                p.cr = (uint8_t)v;
-            }
-            if (json_num(l, "preamble", &v)) {
-                p.preamble = (uint16_t)v;
+            p = custom;
+        } else if (any_custom) {
+            lora_params_t preset = custom;
+            lora_profile_apply((lora_profile_t)profile, &preset);
+            if (preset.sf != custom.sf || preset.bw != custom.bw || preset.cr != custom.cr || preset.preamble != custom.preamble) {
+                return "sf, bw_hz, cr and preamble can only be changed with profile CUSTOM";
             }
         }
-        if (json_num(l, "sync_word", &v)) {
-            if (v < 0 || v > 255) {
-                return "sync word must be 0..255";
-            }
-            p.sync_word = (uint8_t)v;
+        switch (json_int(l, "sync_word", 0, 255, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: p.sync_word = (uint8_t)iv; break;
         }
         if (json_bool(l, "high_power", &b)) {
             p.high_power = b;
         }
-        if (json_num(l, "power_dbm", &v)) {
-            p.power_dbm = (int8_t)v;
+        // +20 dBm is the separate high_power switch; power_dbm itself is 2..17
+        switch (json_int(l, "power_dbm", LORA_POWER_MIN_DBM, p.high_power ? LORA_POWER_HIGH_DBM : LORA_POWER_MAX_DBM, &iv, &nerr)) {
+        case -1: return nerr;
+        case 1: p.power_dbm = (int8_t)iv; break;
         }
         if (p.high_power) {
             p.power_dbm = LORA_POWER_HIGH_DBM;
         } else if (p.power_dbm > LORA_POWER_MAX_DBM) {
-            p.power_dbm = LORA_POWER_MAX_DBM;
+            p.power_dbm = LORA_POWER_MAX_DBM;   // leaving +20 dBm mode without a new power value
         }
-        if (json_num(l, "duty_limit", &v)) {
-            if (v < DUTY_LIMIT_OFF || v > DUTY_LIMIT_1) {
-                return "duty_limit must be 0 (off), 1 (10%) or 2 (1%)";
-            }
-            cand->duty_limit = (uint8_t)v;
+        switch (json_int(l, "duty_limit", DUTY_LIMIT_OFF, DUTY_LIMIT_1, &iv, &nerr)) {
+        case -1: return "duty_limit must be 0 (off), 1 (10%) or 2 (1%)";
+        case 1: cand->duty_limit = (uint8_t)iv; break;
         }
         lora_profile_apply((lora_profile_t)profile, &p);
         const char *err = lora_params_validate(&p);
@@ -723,13 +914,19 @@ static void add_after(cJSON *o, const app_config_t *cand, const change_set_t *cs
     cJSON_AddStringToObject(after, "role", role_name(cand->role));
 }
 
-static uint32_t req_timeout(const cJSON *j)
+// Confirmation timeout of apply-with-rollback; absent = default, out of range = error.
+static const char *req_timeout(const cJSON *j, uint32_t *out)
 {
-    double v;
-    if (json_num(j, "timeout_s", &v) && v >= SAFE_APPLY_MIN_S && v <= SAFE_APPLY_MAX_S) {
-        return (uint32_t)v;
+    const char *err = NULL;
+    long v;
+    *out = SAFE_APPLY_DEFAULT_S;
+    if (json_int(j, "timeout_s", SAFE_APPLY_MIN_S, SAFE_APPLY_MAX_S, &v, &err) < 0) {
+        return err;
     }
-    return SAFE_APPLY_DEFAULT_S;
+    if (err == NULL && cJSON_GetObjectItemCaseSensitive(j, "timeout_s")) {
+        *out = (uint32_t)v;
+    }
+    return NULL;
 }
 
 static esp_err_t apply_common(httpd_req_t *req, bool commit)
@@ -743,7 +940,10 @@ static esp_err_t apply_common(httpd_req_t *req, bool commit)
     config_get(&cur);
     change_set_t cs = { .changes = cJSON_CreateArray() };
     const char *err = build_candidate(j, &cur, &cand, &cs);
-    uint32_t timeout_s = req_timeout(j);
+    uint32_t timeout_s;
+    if (!err) {
+        err = req_timeout(j, &timeout_s);
+    }
     cJSON_Delete(j);
 
     esp_err_t res;
@@ -918,12 +1118,19 @@ static esp_err_t h_scan(httpd_req_t *req)
 static esp_err_t h_setup(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
-    cJSON *j = read_json(req);
-    if (!j) {
-        return ESP_OK;
-    }
     app_config_t cur, cand;
     config_get(&cur);
+    if (cur.setup_done) {
+        // The wizard replaces everything incl. the web password: only on a fresh device
+        // (first start or after a factory reset). Later changes go through /api/apply.
+        memset(&cur, 0, sizeof(cur));
+        return send_error(req, "403 Forbidden", "device is already set up: use the settings pages, or a factory reset to run the setup again");
+    }
+    cJSON *j = read_json(req);
+    if (!j) {
+        memset(&cur, 0, sizeof(cur));
+        return ESP_OK;
+    }
     bool skip = false;
     json_bool(j, "skip", &skip);
     esp_err_t res;
@@ -982,7 +1189,10 @@ static esp_err_t h_setup(httpd_req_t *req)
             }
         }
     }
-    uint32_t timeout_s = req_timeout(j);
+    uint32_t timeout_s;
+    if (!err) {
+        err = req_timeout(j, &timeout_s);
+    }
 
     if (err) {
         res = send_error(req, "400 Bad Request", err);
@@ -992,6 +1202,7 @@ static esp_err_t h_setup(httpd_req_t *req)
         if (safe_apply_begin(&cand, timeout_s) != ESP_OK) {
             res = send_error(req, "500 Internal Server Error", "saving failed");
         } else {
+            config_discard_backup();
             web_logout_all();
             cJSON *o = cJSON_CreateObject();
             cJSON_AddBoolToObject(o, "ok", true);
@@ -1017,9 +1228,12 @@ static esp_err_t h_link_test(httpd_req_t *req)
     if (!j) {
         return ESP_OK;
     }
-    double count = 1, size = LINK_PING_MIN_FRAME;
-    json_num(j, "count", &count);
-    json_num(j, "size", &size);
+    long count = 1, size = LINK_PING_MIN_FRAME;
+    const char *nerr = NULL;
+    if (json_int(j, "count", 1, 500, &count, &nerr) < 0 || json_int(j, "size", LINK_PING_MIN_FRAME, 255, &size, &nerr) < 0) {
+        cJSON_Delete(j);
+        return send_error(req, "400 Bad Request", nerr);
+    }
     cJSON_Delete(j);
     const char *why = NULL;
     if (link_test_start((uint16_t)count, (uint16_t)size, &why) != ESP_OK) {
@@ -1099,17 +1313,13 @@ static esp_err_t h_survey_set(httpd_req_t *req)
     app_config_t c;
     config_get(&c);
     bool b;
-    double v;
+    long v;
     const char *err = NULL;
     if (json_bool(j, "on", &b)) {
         c.survey_on = b;
     }
-    if (json_num(j, "interval_s", &v)) {
-        if (v < 1 || v > 255) {
-            err = "interval must be 1..255 s";
-        } else {
-            c.survey_interval_s = (uint8_t)v;
-        }
+    if (json_int(j, "interval_s", 1, 255, &v, &err) == 1) {
+        c.survey_interval_s = (uint8_t)v;
     }
     cJSON_Delete(j);
     esp_err_t res = err ? send_error(req, "400 Bad Request", err)
@@ -1309,10 +1519,17 @@ static esp_err_t h_password(httpd_req_t *req)
     if (!j) {
         return ESP_OK;
     }
+    uint32_t wait = auth_wait_s(req);
+    if (wait) {
+        cJSON_Delete(j);
+        return send_locked(req, wait);
+    }
     const char *cur = json_str(j, "current");
     const char *nw = json_str(j, "new");
     esp_err_t res;
-    if (!password_ok(cur)) {
+    bool cur_ok = password_ok(cur);
+    auth_result(req, cur_ok);
+    if (!cur_ok) {
         res = send_error(req, "403 Forbidden", "current password is wrong");
     } else if (!nw || strlen(nw) < CFG_PASS_MIN || strlen(nw) > CFG_PASS_MAX || !printable(nw)) {
         res = send_error(req, "400 Bad Request", "new password must be 8..64 printable characters");
@@ -1378,8 +1595,14 @@ static esp_err_t h_netkey_show(httpd_req_t *req)
     if (!j) {
         return ESP_OK;
     }
+    uint32_t wait = auth_wait_s(req);
+    if (wait) {
+        cJSON_Delete(j);
+        return send_locked(req, wait);
+    }
     bool ok = password_ok(json_str(j, "password"));
     cJSON_Delete(j);
+    auth_result(req, ok);
     if (!ok) {
         return send_error(req, "403 Forbidden", "wrong password");
     }
@@ -1424,13 +1647,84 @@ static esp_err_t h_factory_reset(httpd_req_t *req)
     if (!ok) {
         return send_error(req, "400 Bad Request", "send {\"confirm\":\"RESET\"}");
     }
-    if (config_factory_reset() != ESP_OK) {
+    if (config_factory_reset("factory reset from the web UI") != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "erase failed");
     }
     ESP_LOGW(TAG, "factory reset from web UI");
     esp_err_t res = send_ok(req, true);
     schedule_reboot();
     return res;
+}
+
+// ---------------------------------------------------------------- settings backup
+
+// Restores the settings kept before a factory reset. Only before the setup is done again,
+// like /api/setup: on a configured device the current settings win.
+static esp_err_t h_restore_backup(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    app_config_t c;
+    config_get(&c);
+    bool done = c.setup_done;
+    memset(&c, 0, sizeof(c));
+    if (done) {
+        return send_error(req, "403 Forbidden", "device is already set up");
+    }
+    esp_err_t err = config_restore_backup();
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_error(req, "404 Not Found", "no settings backup stored");
+    }
+    if (err != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "backup unreadable");
+    }
+    web_logout_all();
+    schedule_reboot();
+    return send_ok(req, true);
+}
+
+// Discards a backup / a rescued raw copy of the settings storage (re-enables the flash journal).
+static esp_err_t h_discard_backup(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    bool rescued = config_nvs_rescued();
+    if (config_discard_backup() != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "discard failed");
+    }
+    if (rescued) {
+        schedule_reboot();   // the survey journal takes its partition back
+    }
+    return send_ok(req, rescued);
+}
+
+// ---------------------------------------------------------------- core dump
+
+static esp_err_t h_coredump(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    coredump_info_t cd;
+    coredump_get(&cd);
+    if (!cd.present) {
+        return send_error(req, "404 Not Found", "no core dump stored");
+    }
+    set_common_headers(req);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"coredump.elf\"");
+    static uint8_t buf[1024];   // httpd handlers run one at a time
+    for (uint32_t off = 0; off < cd.size;) {
+        size_t n = cd.size - off > sizeof(buf) ? sizeof(buf) : cd.size - off;
+        if (coredump_read(off, buf, n) != ESP_OK || httpd_resp_send_chunk(req, (const char *)buf, n) != ESP_OK) {
+            httpd_resp_send_chunk(req, NULL, 0);
+            return ESP_FAIL;
+        }
+        off += n;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t h_coredump_erase(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    return coredump_erase() == ESP_OK ? send_ok(req, false) : send_error(req, "500 Internal Server Error", "erase failed");
 }
 
 // ---------------------------------------------------------------- WebSocket
@@ -1441,6 +1735,7 @@ static void ws_remove_fd(int fd)
     for (int i = 0; i < MAX_WS_CLIENTS; i++) {
         if (s_ws_fds[i] == fd) {
             s_ws_fds[i] = -1;
+            memset(s_ws_tok[i], 0, sizeof(s_ws_tok[i]));
         }
     }
     xSemaphoreGive(s_lock);
@@ -1452,24 +1747,43 @@ static void on_sock_close(httpd_handle_t hd, int fd)
     close(fd);
 }
 
+// Runs before the 101 answer: without a valid session the upgrade is refused with 401.
+static esp_err_t ws_pre_handshake(httpd_req_t *req)
+{
+    if (!session_valid(req)) {
+        send_error(req, "401 Unauthorized", "login required");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+// After the 101 answer (ESP-IDF 6 does not call the URI handler for the handshake):
+// remember the socket and its session for the status push.
+static esp_err_t ws_post_handshake(httpd_req_t *req)
+{
+    char token[TOKEN_HEX_LEN + 1] = { 0 };
+    size_t tlen = sizeof(token);
+    if (httpd_req_get_cookie_val(req, "sid", token, &tlen) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    int fd = httpd_req_to_sockfd(req);
+    bool added = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_WS_CLIENTS && !added; i++) {
+        if (s_ws_fds[i] < 0) {
+            s_ws_fds[i] = fd;
+            strlcpy(s_ws_tok[i], token, sizeof(s_ws_tok[i]));
+            added = true;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return added ? ESP_OK : ESP_FAIL;
+}
+
 static esp_err_t h_ws(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
-        // Handshake: cookie auth (same-origin browsers send cookies on WS upgrade).
-        if (!session_valid(req)) {
-            return ESP_FAIL;
-        }
-        int fd = httpd_req_to_sockfd(req);
-        bool added = false;
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        for (int i = 0; i < MAX_WS_CLIENTS && !added; i++) {
-            if (s_ws_fds[i] < 0) {
-                s_ws_fds[i] = fd;
-                added = true;
-            }
-        }
-        xSemaphoreGive(s_lock);
-        return added ? ESP_OK : ESP_FAIL;
+        return ESP_OK;   // not called for the handshake in ESP-IDF 6; kept for older versions
     }
     // Incoming data frames are not used; drain them.
     httpd_ws_frame_t frame = { 0 };
@@ -1488,6 +1802,7 @@ static esp_err_t h_ws(httpd_req_t *req)
 static void ws_send_work(void *arg)
 {
     char *txt = arg;
+    ws_close_invalid();   // expired / logged-out sessions get nothing more
     int fds[MAX_WS_CLIENTS];
     xSemaphoreTake(s_lock, portMAX_DELAY);
     memcpy(fds, s_ws_fds, sizeof(fds));
@@ -1574,6 +1889,10 @@ esp_err_t web_start(void)
         { .uri = "/api/security/netkey/show", .method = HTTP_POST, .handler = h_netkey_show },
         { .uri = "/api/system/reboot",        .method = HTTP_POST, .handler = h_reboot },
         { .uri = "/api/system/factory-reset", .method = HTTP_POST, .handler = h_factory_reset },
+        { .uri = "/api/system/coredump",     .method = HTTP_GET,  .handler = h_coredump },
+        { .uri = "/api/setup/restore",       .method = HTTP_POST, .handler = h_restore_backup },
+        { .uri = "/api/system/backup/discard", .method = HTTP_POST, .handler = h_discard_backup },
+        { .uri = "/api/system/coredump/erase", .method = HTTP_POST, .handler = h_coredump_erase },
         { .uri = "/api/link/test",            .method = HTTP_POST, .handler = h_link_test },
         { .uri = "/api/neighbours/favorite",  .method = HTTP_POST, .handler = h_favorite },
         { .uri = "/api/survey",               .method = HTTP_POST, .handler = h_survey_set },
@@ -1584,7 +1903,8 @@ esp_err_t web_start(void)
         { .uri = "/api/sd/file",              .method = HTTP_GET,  .handler = h_sd_file },
         { .uri = "/api/sd/delete",            .method = HTTP_POST, .handler = h_sd_delete },
         { .uri = "/api/time",                 .method = HTTP_POST, .handler = h_time },
-        { .uri = "/ws",                       .method = HTTP_GET,  .handler = h_ws, .is_websocket = true },
+        { .uri = "/ws",                       .method = HTTP_GET,  .handler = h_ws, .is_websocket = true,
+          .ws_pre_handshake_cb = ws_pre_handshake, .ws_post_handshake_cb = ws_post_handshake },
         // Captive portal
         { .uri = "/captive-portal/api",       .method = HTTP_GET,  .handler = h_portal_api },
         { .uri = "/generate_204",             .method = HTTP_GET,  .handler = h_probe },   // Android

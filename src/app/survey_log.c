@@ -1,3 +1,4 @@
+#include "app/config.h"
 #include "survey_log.h"
 
 #include <errno.h>
@@ -494,6 +495,10 @@ esp_err_t survey_log_init(void)
         return ESP_ERR_NO_MEM;
     }
     s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "survey");
+    if (s_part && config_nvs_rescued()) {
+        ESP_LOGW(TAG, "survey partition holds a rescued copy of the settings storage: flash journal off until it is discarded");
+        s_part = NULL;
+    }
     if (s_part) {
         s_cap = (uint32_t)(s_part->size / REC_SIZE);
         ring_scan();

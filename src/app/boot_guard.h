@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 // Recovery without a user button: quick power-on/EN resets in a row.
 //   3 quick resets -> recovery mode (10 min, see app/recovery.h)
 //   5 quick resets -> factory reset
@@ -18,7 +20,12 @@ typedef enum {
 } boot_mode_t;
 
 // Call after nvs_flash_init() and before config_load().
-boot_mode_t boot_guard_check(void);
+// Minimum battery voltage at which quick power-ons count: a dying battery switches the board
+// on and off repeatedly and must never trigger recovery or a factory reset.
+#define BOOT_GUARD_MIN_MV     3700
+
+// bat_mv: battery voltage measured before Wi-Fi starts (0 = unknown).
+boot_mode_t boot_guard_check(uint32_t bat_mv);
 
 // Starts a one-shot timer that clears the counter after the stable period.
 void boot_guard_arm_clear(void);

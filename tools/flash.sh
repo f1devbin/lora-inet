@@ -34,3 +34,13 @@ fi
     0x8000     "$BUILD/partitions.bin" \
     "$OTADATA" "$BUILD/ota_data_initial.bin" \
     "$APP0"    "$BUILD/firmware.bin"
+
+# Keep the exact build that went onto the board: a crash dump can only be decoded with the ELF
+# of that build (firmware-archive/ is git-ignored; keep it, e.g. with the backups).
+ARCHIVE=${ARCHIVE:-firmware-archive}
+VER=$(sed -n 's/^#define FW_VERSION *"\(.*\)"/\1/p' src/app/version.h)
+SHA=$(sha256sum "$BUILD/firmware.bin" | cut -c1-12)
+mkdir -p "$ARCHIVE"
+cp -p "$BUILD/firmware.elf" "$ARCHIVE/${VER}-${SHA}.elf"
+cp -p "$BUILD/firmware.bin" "$ARCHIVE/${VER}-${SHA}.bin"
+echo "flashed ${VER}-${SHA}; ELF kept in $ARCHIVE/"

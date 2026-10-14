@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/config.h"
+#include "app/coredump.h"
 #include "app/recovery.h"
 #include "app/safe_apply.h"
 #include "app/version.h"
@@ -438,13 +439,22 @@ static void cmd_link_show(void)
     if (m.switch_in_ms >= 0) {
         printf(", PROFILE SWITCH in %ld ms", (long)m.switch_in_ms);
     }
+    printf("\n   protocol v%u (understands v%u..v%u)", m.proto_cur, m.proto_min, m.proto_cur);
+    if (m.proto.kind == MAC_PROTO_SERVER_REFUSED) {
+        printf("; VERSION MISMATCH: server v%u..v%u refused us %lu s ago", m.proto.peer_min, m.proto.peer_cur, (unsigned long)m.proto.age_s);
+    } else if (m.proto.kind == MAC_PROTO_CLIENT_REFUSED) {
+        printf("; VERSION MISMATCH: client %02X%02X v%u..v%u refused %lu s ago", m.proto.mac[4], m.proto.mac[5],
+               m.proto.peer_min, m.proto.peer_cur, (unsigned long)m.proto.age_s);
+    } else if (m.proto.kind == MAC_PROTO_HEARD) {
+        printf("; heard frames of protocol v%u %lu s ago (not understood)", m.proto.peer_cur, (unsigned long)m.proto.age_s);
+    }
     printf("\n");
     for (int i = 0; i < m.n; i++) {
         const mac_session_info_t *s = &m.s[i];
-        printf("   slot %u %02X%02X%02X%02X%02X%02X %s turns %lu missed %lu stale %lu probes %lu held %lu idle %lu ms queued %lu | tx new %lu retx %lu "
+        printf("   slot %u %02X%02X%02X%02X%02X%02X %s turns %lu missed %lu stale %lu probes %lu held %lu proto v%u idle %lu ms queued %lu | tx new %lu retx %lu "
                "gave up %lu | rx %lu dup %lu skip %lu | reasm %lu timeout %lu evicted %lu | test rx %lu B\n",
                s->slot, s->mac[0], s->mac[1], s->mac[2], s->mac[3], s->mac[4], s->mac[5],
-               s->online ? "online" : "OFFLINE", (unsigned long)s->turns, (unsigned long)s->missed_total, (unsigned long)s->stale_rx, (unsigned long)s->probes, (unsigned long)s->duty_held,
+               s->online ? "online" : "OFFLINE", (unsigned long)s->turns, (unsigned long)s->missed_total, (unsigned long)s->stale_rx, (unsigned long)s->probes, (unsigned long)s->duty_held, s->proto,
                (unsigned long)s->idle_ms, (unsigned long)s->queued, (unsigned long)s->tx_new,
                (unsigned long)s->tx_retx, (unsigned long)s->tx_given_up, (unsigned long)s->rx_delivered,
                (unsigned long)s->rx_dup, (unsigned long)s->rx_skipped, (unsigned long)s->reasm_done,
@@ -495,7 +505,7 @@ static void handle(char *line)
         printf("\nOK commands: id | role show | role set <server|client> | ap show | appass show | "
                "appass set <new> | pass show | pass set <new> | config show | config confirm | "
                "config rollback | factory-reset confirm | reboot | antenna show|yes|no | radio show | "
-               "radio power <2..17> | radio duty off|10|1 | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct>\n");
+               "radio power <2..17> | radio duty off|10|1 | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct> | config backup | config restore-backup confirm | config discard-backup confirm | coredump [erase] | debug crash confirm\n");
     } else if (strcmp(line, "id") == 0) {
         app_config_t c;
         config_get(&c);
@@ -535,7 +545,7 @@ static void handle(char *line)
         printf("\nERROR rollback failed: %s\n", err == ESP_ERR_NOT_FOUND ? "no last known good settings stored"
                                                                          : esp_err_to_name(err));
     } else if (strcmp(line, "factory-reset confirm") == 0) {
-        printf(config_factory_reset() == ESP_OK ? "\nOK factory reset, rebooting\n" : "\nERROR erase failed\n");
+        printf(config_factory_reset("factory reset from the USB console") == ESP_OK ? "\nOK factory reset, rebooting\n" : "\nERROR erase failed\n");
         reboot_soon();
     } else if (strcmp(line, "factory-reset") == 0) {
         printf("\nERROR type 'factory-reset confirm' to erase all settings\n");
@@ -566,6 +576,44 @@ static void handle(char *line)
         cmd_lora_test("1 32");
     } else if (strcmp(line, "lora test") == 0 || strncmp(line, "lora test ", 10) == 0) {
         cmd_lora_test(line[9] ? line + 10 : "");
+    } else if (strcmp(line, "config backup") == 0) {
+        char why[96];
+        if (config_backup_info(why, sizeof(why))) {
+            printf("\nOK backup from before a reset: %s%s\n", why, config_nvs_rescued() ? " (raw storage copy in the survey partition)" : "");
+        } else {
+            printf("\nOK no backup\n");
+        }
+    } else if (strcmp(line, "config restore-backup confirm") == 0) {
+        app_config_t c;
+        config_get(&c);
+        bool done = c.setup_done;
+        memset(&c, 0, sizeof(c));
+        esp_err_t err = done ? ESP_ERR_INVALID_STATE : config_restore_backup();
+        if (err == ESP_OK) {
+            printf("\nOK settings restored, rebooting\n");
+            reboot_soon();
+        } else {
+            printf("\nERROR %s\n", done ? "device is already set up (restore only after a reset)" : esp_err_to_name(err));
+        }
+    } else if (strcmp(line, "config discard-backup confirm") == 0) {
+        printf(config_discard_backup() == ESP_OK ? "\nOK backup discarded\n" : "\nERROR discard failed\n");
+    } else if (strcmp(line, "coredump") == 0) {
+        coredump_info_t cd;
+        coredump_get(&cd);
+        if (cd.present) {
+            printf("\nOK core dump stored: %lu B, %s\n", (unsigned long)cd.size, cd.reason[0] ? cd.reason : "reason unknown");
+        } else {
+            printf("\nOK no core dump stored\n");
+        }
+    } else if (strcmp(line, "coredump erase") == 0) {
+        printf(coredump_erase() == ESP_OK ? "\nOK core dump erased\n" : "\nERROR erase failed\n");
+    } else if (strcmp(line, "debug crash confirm") == 0) {
+        // Test of the core dump path (TESTPLAN): USB access only, explicit confirmation.
+        printf("\nOK crashing now (test)\n");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        volatile int *volatile bad = (int *)0;
+        *bad = 1;   // LoadStoreError / StoreProhibited -> panic -> core dump
     } else if (strcmp(line, "reboot") == 0) {
         printf("\nOK rebooting\n");
         reboot_soon();

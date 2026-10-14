@@ -3,6 +3,7 @@
 
 #include "app/boot_guard.h"
 #include "app/config.h"
+#include "app/coredump.h"
 #include "app/console.h"
 #include "app/health.h"
 #include "app/recovery.h"
@@ -20,6 +21,7 @@
 #include "hw/oled.h"
 #include "hw/sdcard.h"
 #include "link/link.h"
+#include "link/mac.h"
 #include "net/net_plan.h"
 #include "net/wifi_mgr.h"
 #include "radio/radio_ctl.h"
@@ -48,6 +50,13 @@ static void log_startup(const app_config_t *cfg)
     ESP_LOGI(TAG, "Role      : %s%s", role_name(cfg->role), cfg->setup_done ? "" : "  (setup wizard pending)");
     ESP_LOGI(TAG, "Reset     : %s", status_reset_reason());
     ESP_LOGI(TAG, "Config    : %s", config_load_note());
+    char bak[96];
+    if (config_backup_info(bak, sizeof(bak))) {
+        ESP_LOGW(TAG, "Backup    : settings from before a reset are kept (%s); restore in the setup wizard", bak);
+    }
+    if (config_nvs_rescued()) {
+        ESP_LOGW(TAG, "Storage   : raw copy of an unreadable settings storage kept in the survey partition");
+    }
     if (st.wifi.ap_on) {
         ESP_LOGI(TAG, "AP        : %s  web http://" NET_MGMT_IP_STR "/  (captive portal)", st.wifi.ap_ssid);
     } else {
@@ -243,8 +252,20 @@ static void oled_render(const dev_status_t *st, const app_config_t *cfg)
         oled_text(3, 0, line, 1);
     }
     link_neigh_t peer;
+    mac_proto_problem_t pp;
     if (!st->antenna_ok) {
         oled_text(4, 0, "TX OFF: antenna?", 1);
+        oled_invert_row(4);
+    } else if (mac_proto_problem(&pp)) {
+        // Version mismatch instead of silence: "PROTO S3 C2" = server v3, client v2
+        if (pp.kind == MAC_PROTO_HEARD) {
+            snprintf(line, sizeof(line), "PROTO heard v%u!=v%u", pp.peer_cur, PROTO_VERSION);
+        } else if (pp.kind == MAC_PROTO_SERVER_REFUSED) {
+            snprintf(line, sizeof(line), "PROTO S v%u C v%u", pp.peer_cur, PROTO_VERSION);
+        } else {
+            snprintf(line, sizeof(line), "PROTO S v%u C v%u", PROTO_VERSION, pp.peer_cur);
+        }
+        oled_text(4, 0, line, 1);
         oled_invert_row(4);
     } else if (link_peer(&peer)) {
         snprintf(line, sizeof(line), "%.6s %d %.1f", peer.name, peer.rssi, peer.snr);
@@ -333,7 +354,9 @@ void app_main(void)
     }
     health_set(HEALTH_CRYPTO, crypto_ok);
     ESP_ERROR_CHECK(config_storage_init());
-    boot_mode_t mode = boot_guard_check();
+    ESP_ERROR_CHECK(board_io_init());   // battery voltage for the quick-reset guard
+    uint32_t boot_bat_mv = board_battery_mv();
+    boot_mode_t mode = boot_guard_check(boot_bat_mv);
     // After boot_guard: a factory reset erases the recovery password, a new one is generated here.
     if (recovery_init() != ESP_OK) {
         ESP_LOGE(TAG, "recovery password unavailable");
@@ -350,7 +373,6 @@ void app_main(void)
         safe_apply_boot();
     }
 
-    ESP_ERROR_CHECK(board_io_init());
     if (oled_init() == ESP_OK) {
         oled_text(0, 0, "LoRaGW", 2);
         oled_text(3, 0, mode == BOOT_FACTORY_RESET ? "FACTORY RESET"
@@ -360,6 +382,8 @@ void app_main(void)
 
     app_config_t cfg;
     config_get(&cfg);
+
+    coredump_init();   // logs a dump left by an earlier crash
 
     // Radio failure must not block the management AP (failsafe).
     health_set(HEALTH_RADIO, radio_ctl_init(&cfg) == ESP_OK);

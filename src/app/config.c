@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
+#include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
@@ -26,6 +27,8 @@ static const char *TAG = "config";
 #define CFG_KEY       "blob"
 #define CFG_KEY_PREV  "blob_prev"   // blob as it was before the last migration (OTA rollback)
 #define CORE_NS       "core"        // critical fields, version-independent (salvage)
+#define BAK_NS        "frbak"       // settings from before the last factory reset
+#define BAK_REASON_MAX 96
 #define PBKDF2_ITERS  2048
 
 static app_config_t      s_cfg;
@@ -269,13 +272,64 @@ static void store_prev_blob(const uint8_t *blob, size_t len)
     }
 }
 
+// NVS cannot be opened: keep a raw copy of it in the survey partition (same size in table B)
+// before formatting, so nothing is lost for good: the copy can be read back over USB.
+static bool rescue_nvs_raw(void)
+{
+    const esp_partition_t *nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
+    const esp_partition_t *dst = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "survey");
+    if (!nvs || !dst || dst->size < nvs->size || esp_partition_erase_range(dst, 0, dst->size) != ESP_OK) {
+        return false;
+    }
+    static uint8_t buf[1024];
+    for (uint32_t off = 0; off < nvs->size; off += sizeof(buf)) {
+        if (esp_partition_read(nvs, off, buf, sizeof(buf)) != ESP_OK ||
+            esp_partition_write(dst, off, buf, sizeof(buf)) != ESP_OK) {
+            return false;
+        }
+    }
+    memset(buf, 0, sizeof(buf));
+    return true;
+}
+
+static void bak_write(const uint8_t *blob, size_t len, const char *reason, bool rescued)
+{
+    nvs_handle_t b;
+    if (nvs_open(BAK_NS, NVS_READWRITE, &b) != ESP_OK) {
+        return;
+    }
+    if (blob && len) {
+        nvs_set_blob(b, "blob", blob, len);
+    } else {
+        nvs_erase_key(b, "blob");
+    }
+    char r[BAK_REASON_MAX];
+    strlcpy(r, reason ? reason : "", sizeof(r));
+    nvs_set_str(b, "reason", r);
+    if (rescued) {
+        nvs_set_u8(b, "rescued", 1);
+    }
+    nvs_commit(b);
+    nvs_close(b);
+}
+
 esp_err_t config_storage_init(void)
 {
     esp_err_t err = nvs_flash_init();
+    const esp_err_t first_err = err;
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS partition unusable (%s), erasing", esp_err_to_name(err));
+        // Never format the settings storage silently: keep a raw copy first and record why.
+        bool kept = rescue_nvs_raw();
+        ESP_LOGE(TAG, "NVS partition unreadable (%s): raw copy %s, formatting", esp_err_to_name(err),
+                 kept ? "kept in the survey partition" : "COULD NOT BE KEPT");
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();
+        if (err == ESP_OK) {
+            char r[BAK_REASON_MAX];
+            snprintf(r, sizeof(r), "settings storage was unreadable (%s)%s", esp_err_to_name(first_err),
+                     kept ? "; raw copy kept in the survey partition" : "");
+            bak_write(NULL, 0, r, kept);
+        }
     }
     if (err != ESP_OK) {
         return err;
@@ -408,9 +462,107 @@ esp_err_t config_replace(const app_config_t *in)
     return err;
 }
 
-esp_err_t config_factory_reset(void)
+bool config_backup_info(char *reason, size_t n)
+{
+    nvs_handle_t b;
+    if (nvs_open(BAK_NS, NVS_READONLY, &b) != ESP_OK) {
+        return false;
+    }
+    size_t len = 0;
+    bool has_blob = nvs_get_blob(b, "blob", NULL, &len) == ESP_OK && len > 0;
+    size_t rl = n;
+    bool has_reason = reason && n && nvs_get_str(b, "reason", reason, &rl) == ESP_OK;
+    if (!has_reason && reason && n) {
+        reason[0] = '\0';
+    }
+    nvs_close(b);
+    return has_blob || has_reason;
+}
+
+bool config_nvs_rescued(void)
+{
+    nvs_handle_t b;
+    uint8_t v = 0;
+    if (nvs_open(BAK_NS, NVS_READONLY, &b) == ESP_OK) {
+        nvs_get_u8(b, "rescued", &v);
+        nvs_close(b);
+    }
+    return v != 0;
+}
+
+esp_err_t config_discard_backup(void)
+{
+    nvs_handle_t b;
+    esp_err_t err = nvs_open(BAK_NS, NVS_READWRITE, &b);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err == ESP_OK) {
+        err = nvs_erase_all(b);
+        if (err == ESP_OK) {
+            err = nvs_commit(b);
+        }
+        nvs_close(b);
+    }
+    return err;
+}
+
+esp_err_t config_restore_backup(void)
+{
+    nvs_handle_t b;
+    if (nvs_open(BAK_NS, NVS_READONLY, &b) != ESP_OK) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_t len = 0;
+    uint8_t *blob = read_blob(b, "blob", &len);
+    nvs_close(b);
+    if (!blob) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    app_config_t c;
+    uint16_t ver = 0;
+    cfg_decode_result_t res = config_decode(blob, len, &c, &ver);
+    memset(blob, 0, len);
+    free(blob);
+    if (res != CFG_DECODE_CURRENT && res != CFG_DECODE_MIGRATED) {
+        memset(&c, 0, sizeof(c));
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cfg = c;
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    memset(&c, 0, sizeof(c));
+    if (err == ESP_OK) {
+        // the backup is not needed any more; a rescued raw copy stays until discarded
+        nvs_handle_t w;
+        if (nvs_open(BAK_NS, NVS_READWRITE, &w) == ESP_OK) {
+            nvs_erase_key(w, "blob");
+            nvs_erase_key(w, "reason");
+            nvs_commit(w);
+            nvs_close(w);
+        }
+        ESP_LOGW(TAG, "settings restored from the backup made before the reset");
+    }
+    return err;
+}
+
+esp_err_t config_factory_reset(const char *reason)
 {
     esp_err_t result = ESP_OK;
+    // Keep the current settings first: a reset by mistake (or by a dying battery) is undoable.
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = 0;
+        uint8_t *blob = read_blob(h, CFG_KEY, &len);
+        nvs_close(h);
+        if (blob) {
+            bak_write(blob, len, reason, false);
+            memset(blob, 0, len);
+            free(blob);
+            ESP_LOGW(TAG, "factory reset (%s): settings kept as a restorable backup", reason ? reason : "");
+        }
+    }
     // recovery: per-board recovery password is regenerated after a factory reset.
     const char *namespaces[] = { CFG_NS, CORE_NS, "recovery", "apply" };
     for (size_t i = 0; i < sizeof(namespaces) / sizeof(namespaces[0]); i++) {

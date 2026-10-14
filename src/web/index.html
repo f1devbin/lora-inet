@@ -77,12 +77,15 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
     <div class="msg" id="pendMsg"></div>
   </div>
   <div id="conflictBanner" class="banner bad hidden" data-i18n="conflict">The router network overlaps 10.10.10.0/24 (management subnet). The uplink cannot be used: change the router subnet.</div>
+  <div id="protoBanner" class="banner bad hidden"></div>
   <div id="antBanner" class="banner bad hidden" data-i18n="ant_banner">LoRa transmit is OFF: confirm that an antenna is connected (LoRa page).</div>
   <div id="defBanner" class="banner hidden" data-i18n="default_pw_banner">Default password is in use. Change it on the Security page.</div>
 
   <section id="p-setup" class="hidden">
     <div class="card">
       <h2 data-i18n="wiz_title">First setup</h2>
+      <div id="bakBox" class="banner hidden"><div id="bakText"></div>
+        <div class="row"><button id="bakRestore" data-i18n="bak_restore">Restore previous settings</button></div></div>
       <p class="note" data-i18n="wiz_hint">Settings are applied with automatic rollback: after the reboot, connect to the new access point, log in with the new web password and press "Confirm".</p>
       <label for="wRole" data-i18n="role">Role</label>
       <select id="wRole"><option value="CLIENT">CLIENT</option><option value="SERVER">SERVER</option></select>
@@ -333,11 +336,15 @@ table{width:100%;border-collapse:collapse}td,th{border:2px solid var(--line);pad
       <p class="note" data-i18n="stage_ota">Firmware upload (OTA) is implemented in stage 6.</p></div>
     <div class="card">
       <h2 data-i18n="actions">Actions</h2>
-      <div class="row"><button id="rebootBtn" class="sec" data-i18n="reboot">Reboot</button><button id="wizBtn" class="sec" data-i18n="wiz_title">First setup</button></div>
+      <div class="row"><button id="rebootBtn" class="sec" data-i18n="reboot">Reboot</button></div>
+      <div id="cdBox" class="hidden"><p class="msg warn" id="cdText"></p>
+        <div class="row"><button id="cdDl" class="sec" data-i18n="cd_download">Download crash dump</button><button id="cdErase" class="sec" data-i18n="cd_erase">Erase crash dump</button></div></div>
       <label for="frIn" data-i18n="fr_label">Factory reset: type RESET</label>
       <input id="frIn" autocomplete="off">
       <div class="row"><button id="frBtn" class="danger" data-i18n="factory_reset">Factory reset</button></div>
       <p class="note" data-i18n="fr_hint">Without the web UI: RESET 3 times quickly = recovery mode (10 min, recovery password on the display); 5 times = factory reset. Press each time within 10 s after start.</p>
+      <div id="rescueBox" class="banner bad hidden"><div data-i18n="rescue_text">The settings storage was unreadable after a power failure and was formatted. Its raw copy is kept in the survey journal partition (flash journal off). Read it over USB if needed, then discard it.</div>
+        <div class="row"><button id="rescueDiscard" class="sec" data-i18n="rescue_discard">Discard the copy</button></div></div>
       <div class="msg" id="sysMsg"></div>
     </div>
   </section>
@@ -399,6 +406,12 @@ const I18N = {
     stage_crypto:"Link encryption and the client allowlist are implemented in stage 4.",
     system:"System", radio_chip:"Radio chip", stage_diag:"TX/RX counters, ping and link tests appear in stages 2–10.",
     firmware:"Firmware", stage_ota:"Firmware upload (OTA) is implemented in stage 6.", actions:"Actions", reboot:"Reboot",
+    cd_text:"The device crashed earlier. A crash dump is stored ({n} bytes): {r}. Download it for analysis, then erase it.",
+    cd_download:"Download crash dump", cd_erase:"Erase crash dump", cd_erased:"Crash dump erased.",
+    bak_text:"The settings were reset ({r}). The previous settings are kept: restore them, or set the device up anew.",
+    bak_restore:"Restore previous settings", bak_done:"Settings restored. Rebooting — log in with the previous password.",
+    rescue_text:"The settings storage was unreadable after a power failure and was formatted. Its raw copy is kept in the survey journal partition (flash journal off). Read it over USB if needed, then discard it.",
+    rescue_discard:"Discard the copy",
     fr_label:"Factory reset: type RESET", factory_reset:"Factory reset",
     fr_hint:"Without the web UI: RESET 3 times quickly = recovery mode (10 min, recovery password on the display); 5 times = factory reset. Press each time within 10 s after start.",
     nav_dashboard:"Dashboard", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Network", nav_security:"Security", nav_diagnostics:"Diagnostics", nav_system:"System", nav_setup:"Setup",
@@ -427,6 +440,9 @@ const I18N = {
     applied_live:"Applied. Confirm within {t}.", nk_bad:"Network key must be 64 hex characters.",
     disconnected:"Connection lost, retrying…",
     ant_banner:"LoRa transmit is OFF: confirm that an antenna is connected (LoRa page).",
+    proto_srv:"Protocol version mismatch: the server understands v{pm}–v{pc}, this device v{om}–v{oc}. Update the older device (server first, then clients — see README).",
+    proto_cli:"Protocol version mismatch: client {id} understands v{pm}–v{pc}, this server v{om}–v{oc}. Update the older device (server first, then clients — see README).",
+    proto_heard:"Frames of protocol v{pc} were heard {a} s ago; this device understands v{om}–v{oc}. Update the older device.",
     antenna_ok:"Antenna is connected (allows transmitting)",
     antenna_warn:"Transmitting without an antenna can damage the radio power amplifier. Screw the 433 MHz antenna on before confirming.",
     ant_link:"Antenna and link", beacon_s:"Presence BEACON interval", ping_s:"Keepalive PING interval (SERVER)",
@@ -493,6 +509,12 @@ const I18N = {
     stage_crypto:"Шифрование канала и allowlist клиентов — этап 4.",
     system:"Система", radio_chip:"Радиомодуль", stage_diag:"Счётчики TX/RX, ping и тесты канала появятся на этапах 2–10.",
     firmware:"Прошивка", stage_ota:"Загрузка прошивки (OTA) — этап 6.", actions:"Действия", reboot:"Перезагрузить",
+    cd_text:"Устройство ранее падало. Сохранён дамп падения ({n} байт): {r}. Скачайте его для разбора, затем сотрите.",
+    cd_download:"Скачать дамп падения", cd_erase:"Стереть дамп падения", cd_erased:"Дамп падения стёрт.",
+    bak_text:"Настройки были сброшены ({r}). Прежние настройки сохранены: восстановите их или настройте устройство заново.",
+    bak_restore:"Восстановить прежние настройки", bak_done:"Настройки восстановлены. Перезагрузка — входите с прежним паролем.",
+    rescue_text:"Хранилище настроек не читалось после пропадания питания и было отформатировано. Его копия сохранена в разделе журнала обхода (журнал во flash выключен). При необходимости считайте её по USB, затем удалите.",
+    rescue_discard:"Удалить копию",
     fr_label:"Сброс к заводским: введите RESET", factory_reset:"Сброс к заводским",
     fr_hint:"Без веб-интерфейса: 3 быстрых нажатия RESET — режим восстановления (10 мин, пароль восстановления на дисплее); 5 нажатий — сброс к заводским. Каждое нажатие — в течение 10 с после старта.",
     nav_dashboard:"Обзор", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Сеть", nav_security:"Безопасность", nav_diagnostics:"Диагностика", nav_system:"Система", nav_setup:"Настройка",
@@ -521,6 +543,9 @@ const I18N = {
     applied_live:"Применено. Подтвердите в течение {t}.", nk_bad:"Ключ сети — 64 hex-символа.",
     disconnected:"Нет связи, повтор…",
     ant_banner:"Передача LoRa ВЫКЛЮЧЕНА: подтвердите, что антенна подключена (страница LoRa).",
+    proto_srv:"Версии протокола не совпадают: сервер понимает v{pm}–v{pc}, это устройство v{om}–v{oc}. Обновите более старое устройство (сначала сервер, потом клиенты — см. README).",
+    proto_cli:"Версии протокола не совпадают: клиент {id} понимает v{pm}–v{pc}, этот сервер v{om}–v{oc}. Обновите более старое устройство (сначала сервер, потом клиенты — см. README).",
+    proto_heard:"{a} с назад слышны кадры протокола v{pc}; это устройство понимает v{om}–v{oc}. Обновите более старое устройство.",
     antenna_ok:"Антенна подключена (разрешить передачу)",
     antenna_warn:"Передача без антенны может повредить усилитель мощности радиомодуля. Прикрутите антенну 433 МГц до подтверждения.",
     ant_link:"Антенна и канал", beacon_s:"Интервал BEACON (присутствие)", ping_s:"Интервал keepalive PING (SERVER)",
@@ -665,6 +690,12 @@ function render(s) {
       ["k_thr", t("stage8")]]);
   }
   $("antBanner").classList.toggle("hidden", !l.present || l.tx_enabled || wizardMode());
+  const pv = s.link && s.link.mac && s.link.mac.proto, pp = pv && pv.problem;
+  $("protoBanner").classList.toggle("hidden", !pp);
+  if (pp) {
+    const key = { server_refused: "proto_srv", client_refused: "proto_cli", heard: "proto_heard" }[pp.kind];
+    $("protoBanner").textContent = t(key, { pm: pp.peer_min, pc: pp.peer_version, om: pv.min, oc: pv.version, id: (pp.peer_id || "").slice(-4), a: pp.age_s });
+  }
   renderLink(s);
   renderSurvey(s);
   kv("netCaptive", [["k_ap_ip", s.mgmt_url], ["k_dns", String(w.dns_queries)]]);
@@ -674,6 +705,13 @@ function render(s) {
     ["k_ver", "0x" + l.version.toString(16).toUpperCase().padStart(2, "0")], ["k_cfg", l.configured ? t("yes") : t("no"), l.configured ? "ok" : "bad"],
     ["k_freq_set", l.freq_hz_set ? (l.freq_hz_set / 1e6).toFixed(6) + " MHz" : "—"], ["k_err", l.error || "—"]]);
   kv("sysFw", [["k_fw", s.fw], ["k_id", s.id], ["k_role", s.role], ["k_health", s.health]]);
+  const bk = s.reset_backup || {};
+  $("bakBox").classList.toggle("hidden", !bk.present || !wizardMode() || (cfg && cfg.setup_done));
+  if (bk.present) $("bakText").textContent = t("bak_text", { r: bk.reason || "?" });
+  $("rescueBox").classList.toggle("hidden", !bk.storage_rescued);
+  const cd = s.coredump || {};
+  $("cdBox").classList.toggle("hidden", !cd.present);
+  if (cd.present) $("cdText").textContent = t("cd_text", { n: cd.size, r: cd.reason || "?" });
 }
 
 function fmtDb(v) { return (Math.round(v * 10) / 10).toFixed(1); }
@@ -990,7 +1028,6 @@ function bind() {
                 after: { ssid: body.ap_ssid, url: "http://10.10.10.10/", ap_on: true, role: body.role } },
               body, "setup", body.ap_pass, true);
   };
-  $("wizBtn").onclick = () => { forceWizard = true; showPage(); window.scrollTo(0, 0); };
 
   // Wi-Fi page
   $("scanBtn").onclick = () => scanInto($("scanBtn"), $("scanList"), "upMsg");
@@ -1073,6 +1110,16 @@ function bind() {
   $("rebootBtn").onclick = async () => {
     if (!confirm(t("confirm_reboot"))) return;
     try { await api("/api/system/reboot", {}); msg("sysMsg", t("rebooting"), "ok"); } catch (e) { msg("sysMsg", e.message, "bad"); }
+  };
+  $("cdDl").onclick = () => { window.location.href = "/api/system/coredump"; };
+  $("bakRestore").onclick = async () => {
+    try { await api("/api/setup/restore", {}); msg("wMsg", t("bak_done"), "ok"); } catch (e) { msg("wMsg", e.message, "bad"); }
+  };
+  $("rescueDiscard").onclick = async () => {
+    try { await api("/api/system/backup/discard", {}); msg("sysMsg", t("rebooting"), "ok"); } catch (e) { msg("sysMsg", e.message, "bad"); }
+  };
+  $("cdErase").onclick = async () => {
+    try { await api("/api/system/coredump/erase", {}); msg("sysMsg", t("cd_erased"), "ok"); } catch (e) { msg("sysMsg", e.message, "bad"); }
   };
   $("frBtn").onclick = async () => {
     try { await api("/api/system/factory-reset", { confirm: $("frIn").value.trim() }); msg("sysMsg", t("fr_done"), "warn"); }

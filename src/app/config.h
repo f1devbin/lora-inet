@@ -96,7 +96,15 @@ esp_err_t config_replace(const app_config_t *in);       // "loaded", "migrated",
 // Thread-safe snapshot / update. config_update() validates nothing: callers validate first.
 void      config_get(app_config_t *out);
 esp_err_t config_update(const app_config_t *in);
-esp_err_t config_factory_reset(void);     // erases stored config; defaults on next boot
+// Erases the stored config (defaults on the next boot). The settings are kept first as a
+// backup that the setup wizard can restore, so an unwanted reset can be undone.
+esp_err_t config_factory_reset(const char *reason);
+bool      config_backup_info(char *reason, size_t n);   // a backup from before a reset exists
+esp_err_t config_restore_backup(void);                  // restore it (device not set up yet)
+esp_err_t config_discard_backup(void);
+// NVS was unreadable at boot: its raw copy was kept in the 'survey' partition before the
+// partition was formatted (flash survey journal stays off until the copy is discarded).
+bool      config_nvs_rescued(void);
 
 // Device identity (base eFuse MAC)
 void        config_mac(uint8_t mac[6]);
