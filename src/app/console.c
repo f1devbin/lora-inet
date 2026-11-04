@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/config.h"
+#include "crypto/hash.h"
 #include "app/coredump.h"
 #include "app/recovery.h"
 #include "app/safe_apply.h"
@@ -49,6 +50,66 @@ static void reboot_soon(void)
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(300));
     esp_restart();
+}
+
+// Network key over USB (USB access = physical access, like 'pass show'). Used by
+// tools/netkey_copy.py to copy the key between boards without showing it.
+static void key_fp(const uint8_t *k, char out[9])
+{
+    uint8_t h[CRYPTO_SHA256_LEN] = { 0 };
+    crypto_sha256(k, CFG_NETKEY_LEN, h);
+    snprintf(out, 9, "%02X%02X%02X%02X", h[0], h[1], h[2], h[3]);
+}
+
+static void cmd_netkey(const char *arg)
+{
+    app_config_t c;
+    config_get(&c);
+    char fp[9];
+    if (strcmp(arg, "show") == 0) {
+        if (!c.net_key_set) {
+            printf("\nOK network key not set\n");
+        } else {
+            key_fp(c.net_key, fp);
+            printf("\nOK network key set, fingerprint %s\n", fp);
+        }
+    } else if (strcmp(arg, "export confirm") == 0) {
+        if (!c.net_key_set) {
+            printf("\nERROR network key not set\n");
+        } else {
+            printf("\nOK netkey ");
+            for (int i = 0; i < CFG_NETKEY_LEN; i++) {
+                printf("%02X", c.net_key[i]);
+            }
+            printf("\n");
+        }
+    } else if (strncmp(arg, "set ", 4) == 0) {
+        const char *hex = arg + 4;
+        uint8_t k[CFG_NETKEY_LEN];
+        bool ok = strlen(hex) == CFG_NETKEY_LEN * 2;
+        for (int i = 0; ok && i < CFG_NETKEY_LEN; i++) {
+            unsigned v;
+            ok = sscanf(hex + 2 * i, "%2x", &v) == 1;
+            k[i] = (uint8_t)v;
+        }
+        if (!ok) {
+            printf("\nERROR key must be 64 hex characters\n");
+        } else {
+            memcpy(c.net_key, k, sizeof(k));
+            c.net_key_set = true;
+            esp_err_t err = config_update(&c);
+            key_fp(k, fp);
+            memset(k, 0, sizeof(k));
+            if (err == ESP_OK) {
+                printf("\nOK network key set, fingerprint %s\n", fp);
+            } else {
+                printf("\nERROR %s\n", esp_err_to_name(err));
+            }
+        }
+    } else {
+        printf("\nERROR use: netkey show | netkey export confirm | netkey set <64 hex>\n");
+    }
+    memset(&c, 0, sizeof(c));
 }
 
 static void cmd_pass_show(void)
@@ -505,7 +566,7 @@ static void handle(char *line)
         printf("\nOK commands: id | role show | role set <server|client> | ap show | appass show | "
                "appass set <new> | pass show | pass set <new> | config show | config confirm | "
                "config rollback | factory-reset confirm | reboot | antenna show|yes|no | radio show | "
-               "radio power <2..17> | radio duty off|10|1 | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct> | config backup | config restore-backup confirm | config discard-backup confirm | coredump [erase] | debug crash confirm\n");
+               "radio power <2..17> | radio duty off|10|1 | radio profile <fast|balanced|range> | survey on|off|show|mark [note] | sd | neigh | link show | lora ping | lora test [count] [size] | lora bulk [bytes] [packet] | lora drop <pct> | netkey show | netkey export confirm | netkey set <hex> | setup done | config backup | config restore-backup confirm | config discard-backup confirm | coredump [erase] | debug crash confirm\n");
     } else if (strcmp(line, "id") == 0) {
         app_config_t c;
         config_get(&c);
@@ -576,6 +637,14 @@ static void handle(char *line)
         cmd_lora_test("1 32");
     } else if (strcmp(line, "lora test") == 0 || strncmp(line, "lora test ", 10) == 0) {
         cmd_lora_test(line[9] ? line + 10 : "");
+    } else if (strncmp(line, "netkey ", 7) == 0) {
+        cmd_netkey(line + 7);
+    } else if (strcmp(line, "setup done") == 0) {
+        app_config_t c;
+        config_get(&c);
+        c.setup_done = true;
+        printf(config_update(&c) == ESP_OK ? "\nOK setup marked as done\n" : "\nERROR save failed\n");
+        memset(&c, 0, sizeof(c));
     } else if (strcmp(line, "config backup") == 0) {
         char why[96];
         if (config_backup_info(why, sizeof(why))) {
