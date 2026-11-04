@@ -430,7 +430,7 @@ const I18N = {
     fr_hint:"Without the web UI: RESET 3 times quickly = recovery mode (10 min, recovery password on the display); 5 times = factory reset. Press each time within 10 s after start.",
     nav_dashboard:"Dashboard", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Network", nav_security:"Security", nav_diagnostics:"Diagnostics", nav_system:"System", nav_setup:"Setup",
     k_id:"Device ID", k_name:"Name", k_mac:"MAC", k_role:"Role", k_fw:"Firmware", k_uptime:"Uptime", k_battery:"Battery", k_heap:"Free heap", k_health:"Self-check",
-    k_ap:"AP", k_ap_ip:"Web address", k_clients:"Wi-Fi clients", k_ap_ch:"AP channel", k_uplink:"Uplink", k_uplink_ip:"Uplink IP", k_gw:"Gateway", k_rssi:"Uplink RSSI",
+    k_ap:"AP", k_ap_ip:"Web address", k_lan_url:"Web in home network", k_clients:"Wi-Fi clients", k_ap_ch:"AP channel", k_uplink:"Uplink", k_uplink_ip:"Uplink IP", k_gw:"Gateway", k_rssi:"Uplink RSSI",
     k_radio:"Radio", k_profile:"Profile", k_freq:"Frequency", k_mod:"Modulation", k_power:"Power", k_duty:"Duty limit", k_raw:"Raw LoRa bitrate", k_air:"Airtime 255 B", k_air40:"Airtime 40 B",
     k_thr:"Application throughput", k_state:"State", k_reset:"Last reset", k_heap_min:"Min free heap", k_heap_big:"Largest block",
     k_ver:"RegVersion", k_cfg:"Configured", k_freq_set:"Programmed frequency", k_err:"Last error",
@@ -533,7 +533,7 @@ const I18N = {
     fr_hint:"Без веб-интерфейса: 3 быстрых нажатия RESET — режим восстановления (10 мин, пароль восстановления на дисплее); 5 нажатий — сброс к заводским. Каждое нажатие — в течение 10 с после старта.",
     nav_dashboard:"Обзор", nav_wifi:"Wi-Fi", nav_lora:"LoRa", nav_network:"Сеть", nav_security:"Безопасность", nav_diagnostics:"Диагностика", nav_system:"Система", nav_setup:"Настройка",
     k_id:"ID устройства", k_name:"Имя", k_mac:"MAC", k_role:"Роль", k_fw:"Прошивка", k_uptime:"Время работы", k_battery:"Батарея", k_heap:"Свободно RAM", k_health:"Самопроверка",
-    k_ap:"Точка доступа", k_ap_ip:"Адрес веб", k_clients:"Wi-Fi-клиенты", k_ap_ch:"Канал AP", k_uplink:"Роутер", k_uplink_ip:"IP от роутера", k_gw:"Шлюз", k_rssi:"RSSI роутера",
+    k_ap:"Точка доступа", k_ap_ip:"Адрес веб", k_lan_url:"Веб в домашней сети", k_clients:"Wi-Fi-клиенты", k_ap_ch:"Канал AP", k_uplink:"Роутер", k_uplink_ip:"IP от роутера", k_gw:"Шлюз", k_rssi:"RSSI роутера",
     k_radio:"Радио", k_profile:"Профиль", k_freq:"Частота", k_mod:"Модуляция", k_power:"Мощность", k_duty:"Лимит скважности", k_raw:"Raw LoRa bitrate", k_air:"Время в эфире 255 B", k_air40:"Время в эфире 40 B",
     k_thr:"Application throughput", k_state:"Состояние", k_reset:"Причина сброса", k_heap_min:"Минимум свободной RAM", k_heap_big:"Крупнейший блок",
     k_ver:"RegVersion", k_cfg:"Настроен", k_freq_set:"Запрограммированная частота", k_err:"Последняя ошибка",
@@ -685,7 +685,7 @@ function render(s) {
                     ["k_battery", bat], ["k_heap", Math.round(s.heap_free / 1024) + " KB"]]);
   const w = s.wifi, staCls = { connected: "ok", connecting: "warn", failed: "bad", off: "" }[w.sta_state];
   const wifiRows = w.ap_on
-    ? [["k_ap", w.ap_ssid], ["k_ap_ip", s.mgmt_url], ["k_clients", String(w.ap_clients)], ["k_ap_ch", String(w.ap_channel)]]
+    ? [["k_ap", w.ap_ssid], ["k_ap_ip", s.mgmt_url]].concat(s.lan_url ? [["k_lan_url", s.lan_url]] : []).concat([["k_clients", String(w.ap_clients)], ["k_ap_ch", String(w.ap_channel)]])
     : [["k_ap", t("ap_is_off"), "warn"]];
   if (s.role === "SERVER") {
     wifiRows.push(["k_uplink", (w.sta_ssid || "—") + " · " + t("sta_" + w.sta_state), staCls]);

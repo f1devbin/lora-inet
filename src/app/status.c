@@ -176,6 +176,14 @@ cJSON *status_to_json(const dev_status_t *st)
     cJSON_AddBoolToObject(root, "setup_done", st->setup_done);
     cJSON_AddStringToObject(root, "name", st->name);
     cJSON_AddStringToObject(root, "mgmt_url", "http://" NET_MGMT_IP_STR "/");
+    if (st->wifi.sta_ip) {
+        char lan[32];
+        esp_ip4_addr_t a = { .addr = st->wifi.sta_ip };
+        snprintf(lan, sizeof(lan), "http://" IPSTR "/", IP2STR(&a));
+        cJSON_AddStringToObject(root, "lan_url", lan);   // web UI from the home network
+    } else {
+        cJSON_AddNullToObject(root, "lan_url");
+    }
     cJSON_AddStringToObject(root, "health", health_state());
     cJSON *ap = cJSON_AddObjectToObject(root, "apply");
     cJSON_AddBoolToObject(ap, "pending", st->apply_pending);

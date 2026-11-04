@@ -145,8 +145,26 @@ static bool is_foreign_host(httpd_req_t *req)
     if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
         return false;
     }
-    size_t n = strlen(NET_MGMT_IP_STR);
-    return !(strncmp(host, NET_MGMT_IP_STR, n) == 0 && (host[n] == '\0' || host[n] == ':'));
+    char *colon = strchr(host, ':');
+    if (colon) {
+        *colon = '\0';   // port
+    }
+    if (strcmp(host, NET_MGMT_IP_STR) == 0) {
+        return false;
+    }
+    // Opened by the address the router gave the device (SERVER uplink): the web UI is
+    // reachable from the home network too, not only through the device's own AP.
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    if (w.sta_ip) {
+        char ip[16];
+        esp_ip4_addr_t a = { .addr = w.sta_ip };
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&a));
+        if (strcmp(host, ip) == 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Reads and parses a JSON body. On failure an error response is already sent.
