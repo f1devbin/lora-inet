@@ -1,8 +1,8 @@
 # Over-the-air protocol
 
-Protocol version: **2**. Implemented: frame format, `BEACON`, `PING`, `PONG` (stage 2), server polling, `JOIN`, selective-repeat transport with fragmentation, over-the-air profile change and the rescue channel (stage 3). Still to come: authentication and encryption (stage 4: the trailer fields exist and are zero), the data channel (stage 5), relaying (stage 12). Any incompatible change bumps the version; devices drop frames of another version.
+Protocol version: **3**. Implemented: frame format, `BEACON`, `PING`, `PONG` (stage 2), server polling, `JOIN`, selective-repeat transport with fragmentation, over-the-air profile change, the rescue channel (stage 3), and authenticated JOIN plus encrypted sessions (stage 4). Still to come: the data channel (stage 5), relaying (stage 12). Any incompatible change bumps the version; devices drop frames of another version.
 
-Version 2 replaced version 1 in stage 3 (`net_id` in the header, the hop tag trailer, AES-128-CCM instead of AES-GCM). v1 and v2 devices do not understand each other.
+Version 3 replaced version 2 in stage 4: `JOIN` is authenticated with the network key and session payloads are encrypted with AES-128-CCM under keys derived from an X25519 exchange. The frame layout is unchanged, but the hop tag and AEAD trailer are now filled in and checked. v2 and v3 devices still see each other's neighbour frames (the `net_id` derivation is unchanged) and report the version mismatch, but a v3 server refuses a v2 `JOIN` and a v3 client refuses a session without encryption.
 
 ## PHY
 
@@ -20,7 +20,7 @@ header (16) [+ SACK (4)] + payload [+ AEAD tag (8) if ENC] + hop tag (4)
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| 0 | 1 | `magic_ver` | high nibble `0xA` (magic), low nibble protocol version (2) |
+| 0 | 1 | `magic_ver` | high nibble `0xA` (magic), low nibble protocol version (3) |
 | 1 | 1 | `flags` | see below |
 | 2 | 2 | `net_id` | public 16-bit id of the network key: first 2 bytes of HMAC-SHA256(network key, `"lora-inet net-id v2"`); 0 while no key is set |
 | 4 | 1 | `dst` | 0 = server, 1..250 = slot, 0xFE = unregistered client, 0xFF = broadcast |
@@ -29,16 +29,16 @@ header (16) [+ SACK (4)] + payload [+ AEAD tag (8) if ENC] + hop tag (4)
 | 7 | 2 | `seq` | link sequence number (per session and direction); for stage-2 frames a per-device counter |
 | 9 | 1 | `frag` | high nibble: fragment index, low nibble: fragment count − 1 (up to 16) |
 | 10 | 4 | `ctr` | per-device frame counter, never repeats within a session key (CCM nonce, duplicate cache key with `src`) |
-| 14 | 1 | `route` | high nibble `hop_limit` (0..15), low nibble `hops`; the only byte a relay changes |
+| 14 | 1 | `route` | high nibble `hop_limit` (0..15), low nibble `hops`; a relay changes this byte |
 | 15 | 1 | `last_hop` | address of the device that transmitted this copy |
 | 16 | 0 / 4 | `sack` | present if `flags.SACK`: `ack_base` (2) + 16-bit bitmap (2) |
 | … | ≤ 223 | `payload` | |
-| end − 12 | 0 / 8 | AEAD tag | AES-128-CCM tag, present if `flags.ENC` (stage 4) |
-| end − 4 | 4 | hop tag | truncated AES-CMAC with a key derived from the network key (stage 4; zeros until then) |
+| end − 12 | 0 / 8 | AEAD tag | AES-128-CCM tag (8 B), present if `flags.ENC`; AAD = header with `route` and `last_hop` zeroed + SACK |
+| end − 4 | 4 | hop tag | first 4 B of AES-CMAC(`K_hop`, header with `route` and `last_hop` zeroed ‖ everything up to the tag) |
 
 Budget of the largest data frame: 16 + 4 (SACK) + **223** (payload) + 8 + 4 = 255 B. The transport splits packets into 223-byte fragments (up to 16, i.e. 3568 B per packet).
 
-Filters on receive, cheapest first: radio CRC and explicit header → magic and version (`rx_foreign`, `rx_version`) → length incl. trailer (`rx_short`) → `net_id` equal to our own (`rx_other_net`) → (stage 4) hop tag → AEAD tag and replay window.
+Filters on receive, cheapest first: radio CRC and explicit header → magic and version (`rx_foreign`, `rx_version`) → length incl. trailer (`rx_short`) → `net_id` equal to our own (`rx_other_net`) → hop tag (`rx_bad_tag`, all frames) → AEAD tag and replay window (`rx_bad_auth`, session frames).
 
 ### Flags
 
@@ -121,30 +121,49 @@ With a limit (10 % or 1 % per sliding hour) both sides keep 1/10 of the budget a
 - Fragmentation: up to 16 × 223 B; packet id = `seq` of fragment 0 = `seq` − index.
 - Reassembly: 6 slots per peer (an 8-frame window can span parts of 5 packets), global memory limit, timeout max(15 s, 3 × poll interval) since the last fragment; when all slots are busy, the least recently active one is evicted.
 
-## Registration (stage 3; authentication in stage 4)
+## Registration (stage 4)
+
+`JOIN` authenticates the client with the network key and establishes the session keys. It needs protocol v3 on both sides: a v3 server answers a v2 `JOIN_REQ` with a legacy v2 refusal (result 1 and its version range), so an old client shows "update the server" instead of failing silently, and a v3 client refuses a `JOIN_RESP` that did not agree on v3 (an unencrypted session is never used).
 
 | Frame | Payload |
 |-------|---------|
-| `JOIN_REQ` (19 + name) | `mac[6]` · `nonce[8]` · `services` (1: bit 0 tunnel, bit 1 data) · `first_seq` (2, the client's first data seq) · `proto_cur` (1) · `proto_min` (1) · `name` (0–16) |
-| `JOIN_RESP` (29) | `client_mac[6]` · `server_mac[6]` · `nonce[8]` (echo) · `slot` (1) · `boot_id` (2) · `first_seq` (2, the server's first data seq) · `proto` (1, agreed version) · `server_cur` (1) · `server_min` (1) · `result` (1: 0 = joined, 1 = refused, no common protocol version) |
+| `JOIN_REQ` (59 + name) | `mac[6]` · `nonce_c[8]` · `e_c_pub[32]` · `services` (1: bit 0 tunnel, bit 1 data) · `first_seq` (2, the client's first data seq) · `proto_cur` (1) · `proto_min` (1) · `name` (0–16) · `tag[8]` |
+| `JOIN_RESP` (109) | `client_mac[6]` · `server_mac[6]` · `nonce_c[8]` (echo) · `nonce_s[8]` · `slot` (1) · `boot_id` (2) · `first_seq` (2, the server's first data seq) · `proto` (1, agreed version) · `server_cur` (1) · `server_min` (1) · `result` (1) · `e_s_pub[32]` · `S_pub[32]` · `tag[8]` |
 
-- A searching client sends `JOIN_REQ` after hearing the server (any frame), with 30–300 ms random delay; retries every 2–5 s **repeat the nonce and `first_seq`**, so the server answers a repeated request without resetting a session it may already use. A new attempt (after losing the server or a reboot) uses a new nonce and resets the session.
-- The server assigns a 1-byte slot; slot ↔ MAC table (16 entries) is kept in NVS, so a client gets the same slot after reboots.
-- Searching: the client listens on its profile for max(45 s, 3 × BEACON interval + 5 s), then on the **rescue channel** for 70 s, then again on its profile.
+- `tag` = first 8 B of AES-CMAC(`K_join`, label ‖ every byte before the tag), labels `"lora-inet join-req v3"` and `"lora-inet join-resp v3"`. A request with a bad tag is dropped without an answer (`join_bad_auth`); a response with a bad tag is dropped by the client. This proves knowledge of the network key, not identity: every device with the key can forge a JOIN. A client MAC allowlist is a later stage.
+- `result`: 0 = joined, 1 = no common protocol version (encryption needs v3), 2 = the server has no network key configured, 3 = the client's tag does not verify (sent without a valid tag, for diagnosis only).
+- `nonce_c` is fresh random per attempt and is **repeated with retries**, so the server answers a repeated request without resetting a session it may already use; a new attempt (after losing the server or a reboot) uses a new nonce and resets the session. `nonce_s` is fresh for every successful answer.
+- `e_c`, `e_s`: ephemeral X25519 key pairs, one per attempt / answer. `S_pub`: the server's static X25519 public key (private key in NVS, generated at first boot, never in the config export). The client stores `S_pub` in its config; without it the client still joins but the web UI shows "server not verified" (trust on first use, no silent pinning).
+- Session keys (both sides must derive the same):
+  - server: `ss = X25519(s_priv, e_c_pub) ‖ X25519(e_s_priv, e_c_pub)`
+  - client: `ss = X25519(e_c_priv, S_pub) ‖ X25519(e_c_priv, e_s_pub)`
+  - `salt = nonce_c ‖ nonce_s`, `info = "lora-inet session v3" ‖ client_mac ‖ server_mac ‖ slot`
+  - `K_c2s ‖ K_s2c = HKDF-SHA256(ss, salt, info, 32)` (first and second 16 bytes).
+  - All-zero X25519 outputs are rejected; `ss`, ephemeral private keys and non-secret intermediates are wiped from RAM after use.
+- The server assigns a 1-byte slot; the slot ↔ MAC table (16 entries) is kept in NVS, so a client gets the same slot after reboots.
+- Searching: a client sends `JOIN_REQ` after hearing the server (any frame) with a 30–300 ms random delay, retrying every 2–5 s, and listens on its profile for max(45 s, 3 × BEACON interval + 5 s), then on the **rescue channel** for 70 s, then again on its profile.
+- The server fingerprint is the first 8 bytes of SHA-256(`S_pub`), shown in hex; the client compares `S_pub` from `JOIN_RESP` with its stored copy and refuses on a mismatch.
+
+### Session payload protection
+
+- Frames that belong to a session (`POLL`, `ACK`, `DATA_*`, `PROFILE_PROP`, `PROFILE_ACK`, test payloads) carry `flags.ENC` and an AES-128-CCM tag (8 B). AAD = the 16-byte header with `route` and `last_hop` zeroed, plus the SACK field when present; only the payload is encrypted.
+- Nonce (13 B): `dir` (1: 0 = client → server, 1 = server → client) ‖ `slot` (1) ‖ sender `boot_id` (2) ‖ zeros (5) ‖ `ctr` (4). `ctr` starts at 0 after `JOIN`, increases by one per frame, never repeats under one key; a reboot forces a new `JOIN` with new keys.
+- Replay window: 64 frames over `ctr` per direction, reset by `JOIN`. A frame outside the window, a duplicate `ctr`, a bad CCM tag or a wrong `dir` is dropped (`rx_bad_auth`).
+- `JOIN_REQ`, `JOIN_RESP`, `BEACON`, `PING` and `PONG` are not encrypted (they carry no user data and must be readable before a session exists); they are still covered by the hop tag, and JOIN additionally by `K_join`.
 
 ## Versions and compatibility
 
-Rule: a firmware understands its **current and the previous** protocol version at least for JOIN, status, profile change and (from stage 6) OTA, so boards in the field can be updated one by one. Each firmware declares `PROTO_MIN..PROTO_VERSION` (now 2..2: there are no v1 boards in the field).
+Each firmware declares `PROTO_MIN..PROTO_VERSION`, now **2..3**: v3 devices still decode v2 neighbour frames and report the version, but v3 sessions need v3 on both sides. Stage 4 is the exception to the "current and previous" rule because an unauthenticated JOIN cannot be upgraded in place.
 
-- The header carries the version of each frame. Neighbour frames (`BEACON`, `PING`, `PONG`) and `JOIN_REQ` are sent in the sender's `PROTO_MIN`, so older devices in range can read them.
-- `JOIN_REQ` carries the client's `proto_cur`/`proto_min`; the server agrees on min(client cur, server cur) if that is ≥ both minimums and writes it into `JOIN_RESP`. All frames of the session use the agreed version.
-- No common version: the server answers `JOIN_RESP` with `result` = 1 and its own range; the client stops retrying for 60 s. Both show the mismatch (web banner, OLED `PROTO S vX C vY`, `link show`) for 10 min instead of failing silently. (While all versions share one frame layout, a JOIN_REQ the server can decode always has a common version; the refusal is the guard for a future layout change.)
-- A frame with our magic and a version outside our range cannot be decoded; its version is still read from the first byte and reported ("heard frames of protocol vN"). This is what a user sees when the versions do not overlap at all.
-- While the frame layout of a newer version is identical, decoding accepts every version in range with the same code; a version that changes the layout adds a decode branch for the previous one.
+- The header carries the version of each frame. Neighbour frames (`BEACON`, `PING`, `PONG`) are sent in the sender's `PROTO_MIN`, so older devices in range can read them; `JOIN_REQ` is sent in `PROTO_VERSION` (a v3 client cannot authenticate itself in the v2 format).
+- `JOIN_REQ` carries the client's `proto_cur`/`proto_min`; the server agrees on min(client cur, server cur) if that is ≥ both minimums and writes it into `JOIN_RESP`. All frames of the session use the agreed version. A session is only accepted at v3 (encryption is mandatory).
+- No common version or a v2 client: the server answers with a `JOIN_RESP` in the requester's format, `result` = 1 and its own range; the client stops retrying for 60 s. Both show the mismatch (web banner, OLED `PROTO S vX C vY`, `link show`) for 10 min instead of failing silently.
+- A frame with our magic and a version outside our range cannot be decoded; its version is still read from the first byte and reported ("heard frames of protocol vN").
+- Decoding accepts every version in range; a version that changes the layout adds a decode branch for the previous one (the JOIN payload is the first such case).
 
-**Update order: server first, then the clients.** The new server still speaks the previous version, so old clients keep working; the clients are then updated one by one (later over OTA through the server, which also needs the previous version). An updated client next to an old server works as well, but updating the server first keeps OTA available for everybody. Never skip a version (v2 → v4) while a board on v2 is still in the field.
+**Update: all boards must reach v3; there is no mixed encrypted/unencrypted network.** Update the server first (its v3 firmware still refuses v2 JOINs, so the clients stop joining until they are updated too — plan a short window), then the clients one by one. OTA from the server needs a working session, so update over USB if the server was updated first. A v3 client next to a v2 server does not join and reports "update the server".
 
-Test builds `test_proto_v3` (understands v2..v3) and `test_proto_v3only` (v3 only) in `platformio.ini` check this on the bench (TESTPLAN V1–V3).
+Test builds `test_proto_v3` (understands v2..v3) and `test_proto_v3only` (v3 only) in `platformio.ini` check this on the bench (TESTPLAN V1–V3); after stage 4 the first one is the normal build.
 
 ## Profile change (stage 3)
 
@@ -152,14 +171,17 @@ Test builds `test_proto_v3` (understands v2..v3) and `test_proto_v3only` (v3 onl
 - The server queues it with `PRIO` 3 to every session, rewrites `switch_in_ms` on each retransmission and switches at the agreed time (≥ 1.5 s and long enough for one exchange per client) whether or not every client acknowledged. Power and +20 dBm stay local to each device.
 - **Rescue channel**: RANGE preset (SF10/125 kHz) on 434.300 MHz, sync `0x37`. The server sends a rescue `BEACON` with its current profile there every 300 s, every 60 s while a client is offline or within 10 min after a profile change (within 1/10 of the airtime budget). A client that lost the server listens there and switches to the announced profile.
 
-## Keys and encryption (stage 4, decided)
+## Keys and storage (stage 4)
 
-- **Network key** (32 bytes, set in the web UI, "generate" button; never logged, not in the config export). From it (HKDF-SHA256 with labels): `K_hop` (hop tag), `K_join` (JOIN authentication), and the public `net_id`.
-- **Hop tag** (4 B): AES-CMAC(`K_hop`, header with `route` = 0 ‖ rest of the frame up to the tag) truncated to 32 bits. Every frame of the network carries it; a relay verifies it without any session key. Forgery chance 2⁻³² per attempt — enough for a forwarding decision; confidentiality does not depend on it.
-- **Server static key**: X25519 key pair generated at first boot, stored in NVS. The web UI of the SERVER shows its public key fingerprint for copying; the CLIENT has a field for it.
-- **JOIN** (Noise-NK-like): the client sends an ephemeral X25519 key; session keys = HKDF(DH(e_c, s_server) ‖ DH(e_c, e_server) ‖ nonces), the server answers with its ephemeral key. A device that only knows the network key (e.g. a relay) cannot impersonate the server. JOIN frames are authenticated with `K_join` (allowlist of client MACs on the server). Without a configured server fingerprint the client still joins but the web UI shows a prominent "server not verified" warning.
-- **Payload**: AES-128-CCM, 8-byte tag, separate keys per direction. CCM is chosen because tag truncation is defined by the standard (GCM loses security faster than proportionally with short tags); the ESP32 AES accelerator is used. AAD = header (`route` zeroed) + SACK.
-- **Nonce** (13 B): `direction` (1) ‖ `slot` (1) ‖ `boot_id` (2) ‖ 0 (5) ‖ `ctr` (4). `ctr` never repeats under one session key; after a reboot of either side only a new JOIN (new keys) is accepted. Replay window 64 frames over `ctr`; re-JOIN before `ctr` wraps.
+- **Network key** (32 bytes, set in the web UI with a "generate" button; never logged, not in the config export, `netkey show` prints only fingerprints). Derivations are domain-separated:
+  - `net_id` = first 2 bytes of HMAC-SHA256(network key, `"lora-inet net-id v2"`) — unchanged from v2, so a version mismatch is still visible instead of looking like a foreign network;
+  - `K_hop` = HKDF-SHA256(network key, info `"lora-inet hop v3"`, 16 B); first 4 B of AES-CMAC(`K_hop`, …) = hop tag. A relay verifies it without any session key; forgery chance 2⁻³² per attempt — enough for a forwarding decision, confidentiality does not depend on it;
+  - `K_join` = HKDF-SHA256(network key, info `"lora-inet join v3"`, 16 B); JOIN frame tags.
+- Without a network key (`net_id` = 0) a device sends and accepts frames with an all-zero hop tag and cannot join; the web UI asks for the key.
+- **Server static key**: X25519 key pair generated at first boot (PSA, `esp_fill_random`), private key in NVS, never in the config, logs or export. `S_pub` and its fingerprint (first 8 B of SHA-256, hex) are shown on the SERVER's Security page and in the console for copying to clients; a factory reset creates a new pair, so clients with the old fingerprint refuse to join until it is updated.
+- **Client trust**: the config stores `S_pub` (32 B) and whether it was set. A client without it still joins (TOFU) but shows "server not verified" until the key is pasted.
+- **Ephemeral keys** (`e_c`, `e_s`) exist only in RAM for one JOIN attempt; `ss` and the intermediates are wiped after the session keys are derived.
+- Changing the network key or the server static key closes all sessions and forces a re-JOIN.
 - For comparison: LoRaWAN encrypts with AES-CTR and authenticates with a separate 4-byte AES-CMAC MIC — the same idea as our hop tag, but there the MIC is the only integrity check; here the hop tag is for relays and the CCM tag protects the content end to end.
 
 ## Relaying (stage 12, planned)

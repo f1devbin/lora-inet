@@ -2,8 +2,9 @@
 // Over-the-air frame format, protocol v2 (docs/PROTOCOL.md). Pure C (host unit test).
 //
 // frame = header (16 B) [+ SACK 4 B] + payload [+ AEAD tag 8 B if FF_ENC] + hop tag 4 B
-// The hop tag (truncated CMAC with a key derived from the network key, stage 4) lets a relay
-// check that a frame belongs to our network without decrypting it; zeros until stage 4.
+// The hop tag (first 4 B of AES-CMAC with the K_hop key derived from the network key) lets a
+// relay check that a frame belongs to our network without decrypting it; zeros while no key
+// is set. The AEAD tag is AES-128-CCM over the payload, AAD = header with route/last_hop zeroed.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,7 +26,7 @@
 #define FRAME_SACK_LEN     4
 #define FRAME_MAX_LEN      255
 #define FRAME_HOPTAG_LEN   4
-#define FRAME_AEAD_TAG_LEN 8     // AES-128-CCM, stage 4
+#define FRAME_AEAD_TAG_LEN 8     // AES-128-CCM, 8-byte tag (stage 4)
 #define FRAME_BODY_MAX     (FRAME_MAX_LEN - FRAME_HOPTAG_LEN)   // header + payload [+ AEAD tag]
 
 // Addresses
