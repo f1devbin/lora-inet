@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "crypto/keys.h"
 #include "psa/crypto.h"
 
 #define SHA256_BLOCK 64
@@ -135,5 +136,6 @@ esp_err_t crypto_selftest(void)
         memcmp(out, v2, 32) != 0) {
         return ESP_FAIL;
     }
-    return ESP_OK;
+    // Stage 4 primitives: HKDF, CMAC, AES-CCM, X25519.
+    return crypto_keys_selftest();
 }
