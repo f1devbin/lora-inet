@@ -274,3 +274,9 @@ Proposed order (data channel before the IP tunnel: simpler and immediately usefu
 ## License
 
 [MIT](LICENSE). All code in this repository is original; third-party material is listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-material).
+
+---
+
+## По-русски
+
+Прошивка LoRa-шлюза на ESP32 + SX1278 (433 МГц): дальний IP-канал до удалённой площадки, MQTT, OTA-обновления и веб-интерфейс.
