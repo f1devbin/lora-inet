@@ -1,0 +1,17 @@
+{
+  "name": "lora-inet",
+  "version": "0.4.1-stage3",
+  "new_install_prompt_erase": true,
+  "new_install_improv_wait_timeout": 0,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        { "path": "firmware/bootloader.bin", "offset": 4096 },
+        { "path": "firmware/partitions.bin", "offset": 32768 },
+        { "path": "firmware/ota_data_initial.bin", "offset": 77824 },
+        { "path": "firmware/firmware.bin", "offset": 131072 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прошивальщик lora-inet — LoRa-шлюз для ESP32 + SX1278 (433 МГц)</title>
+<meta name="description" content="Прошейте прошивку LoRa-шлюза lora-inet на плату LILYGO T3 V1.6.1 (ESP32 + SX1278, 433 МГц) прямо из Chrome или Edge — без PlatformIO, esptool и командной строки.">
+<meta name="keywords" content="lora-inet, LoRa шлюз, ESP32, SX1278, 433 МГц, прошивка в браузере, web serial, esp-web-tools, LILYGO T3, ESP-IDF">
+<link rel="canonical" href="https://f1devbin.github.io/lora-inet/ru.html">
+<link rel="alternate" hreflang="en" href="https://f1devbin.github.io/lora-inet/">
+<link rel="alternate" hreflang="ru" href="https://f1devbin.github.io/lora-inet/ru.html">
+<link rel="alternate" hreflang="x-default" href="https://f1devbin.github.io/lora-inet/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="lora-inet">
+<meta property="og:title" content="Прошивальщик lora-inet — LoRa-шлюз для ESP32 + SX1278">
+<meta property="og:description" content="Установите прошивку lora-inet на плату ESP32 + SX1278 прямо из браузера. Версия 0.4.1-stage3.">
+<meta property="og:url" content="https://f1devbin.github.io/lora-inet/ru.html">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://f1devbin.github.io/lora-inet/ru.htmlassets/og-ru.png">
+<meta property="og:image" content="https://f1devbin.github.io/lora-inet/ru.htmlassets/og-ru.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="lora-inet — LoRa gateway firmware flasher">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0a0a'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ffe14d'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "lora-inet",
+  "alternateName": "LoRa Internet Gateway",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "ESP32",
+  "description": "Экспериментальная открытая прошивка, превращающая платы ESP32 + SX1278 в дальнобойный LoRa-шлюз между домашним сервером и автономной точкой: надёжный транспорт, замер покрытия, канал данных MQTT и медленный IP-туннель.",
+  "url": "https://github.com/f1devbin/lora-inet",
+  "downloadUrl": "https://f1devbin.github.io/lora-inet/ru.html",
+  "license": "https://opensource.org/license/mit",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
+  "author": { "@type": "Person", "name": "F1DevBin", "url": "https://github.com/f1devbin" }
+}
+</script>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./"><span class="dot"></span>lora-inet</a>
+    <nav aria-label="Основная навигация">
+      <a href="https://github.com/f1devbin/lora-inet">GitHub</a>
+      <a href="https://github.com/f1devbin/lora-inet#readme">Документация</a>
+      <a href="https://github.com/f1devbin/lora-inet/releases">Релизы</a>
+      <a class="lang" href="index.html" hreflang="en" lang="en">English</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>Прошивка lora-inet прямо в браузере</h1>
+    <p class="lead">Прошивка LoRa-шлюза для плат <b>ESP32 + SX1278</b> (LILYGO T3 V1.6.1 / LoRa32 V2.1_1.6, 433 МГц). Подключите плату по USB и установите её из Chrome или Edge — без PlatformIO, esptool и командной строки.</p>
+    <span class="pill"><span class="dot"></span><b>v0.4.1-stage3</b> · ESP32 · 4 МБ flash · MIT</span>
+  </section>
+
+  <section class="install" id="install">
+    <div class="card">
+      <h2>Подключить и установить</h2>
+      <p>Подключите плату USB-кабелем <b>с линиями данных</b>, затем выберите её последовательный порт в диалоге браузера.</p>
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate" class="btn" type="button">Подключить и установить</button>
+        <span slot="unsupported" class="msg bad">Web Serial недоступен в этом браузере. Используйте Chrome или Edge на компьютере (Windows, macOS или Linux).</span>
+        <span slot="not-allowed" class="msg bad">Доступ к последовательному порту заблокирован. Откройте страницу в обычной вкладке по HTTPS, а не внутри iframe.</span>
+      </esp-web-install-button>
+      <p class="fine">Браузер попросит разрешение на доступ к последовательному порту. Данные никуда не отправляются: файлы прошивки загружаются с этой страницы.</p>
+    </div>
+  </section>
+
+  <h2 class="sec">Перед началом</h2>
+  <ul>
+    <li><b>Chrome или Edge 89+</b> на компьютере. Firefox и Safari Web Serial не поддерживают.</li>
+    <li>USB-кабель <b>с линиями данных</b> (у многих зарядных кабелей их нет).</li>
+    <li>Плата: LILYGO T3 V1.6.1 / LoRa32 V2.1_1.6, ESP32-PICO-D4, SX1278, 4 МБ flash. Эта сборка <b>не</b> для ESP32-S2/S3/C3.</li>
+    <li>Windows: может понадобиться драйвер CP210x или CH9102. Linux: пользователь должен быть в группе <code>dialout</code>.</li>
+    <li><b>Антенна 433 МГц должна быть подключена</b> до первой передачи. Прошивка не передаёт, пока антенна не подтверждена в веб-интерфейсе.</li>
+  </ul>
+
+  <div class="warn danger">
+    <h2>Сначала сохраните настройки и сетевой ключ</h2>
+    <p>Если на плате уже стоит lora-inet, стирание flash удалит настройки Wi-Fi, пароль веб-интерфейса <b>и сетевой ключ</b>. Без одинакового ключа на обеих платах связь перестанет работать, и ключ придётся переносить заново.</p>
+    <ul>
+      <li>Выпишите или экспортируйте сетевой ключ (Безопасность → сетевой ключ).</li>
+      <li>Сделайте полный бэкап flash: <code>tools/backup_flash.sh /dev/serial/by-id/… board-a</code>.</li>
+      <li>Установщик предложит стереть flash; используйте это при первой установке или при переходе с другой прошивки (например, Meshtastic).</li>
+    </ul>
+  </div>
+
+  <h2 class="sec">Что произойдёт после нажатия «Установить»</h2>
+  <ol>
+    <li>Браузер подключится к загрузчику ESP32 по USB.</li>
+    <li>Запишет загрузчик, таблицу разделов, метаданные OTA и приложение — всего около 1,1 МБ.</li>
+    <li>Плата перезагрузится в lora-inet. Первый запуск занимает несколько секунд и выполняет самопроверку.</li>
+    <li>Появится точка доступа <code>LoRaGW-XXXX</code>. Подключитесь к ней и откройте <a href="http://10.10.10.10/">http://10.10.10.10/</a>; пароль показывается на OLED, пока вы его не смените.</li>
+  </ol>
+  <p class="small">Не отключайте плату во время прошивки. Если загрузка сорвалась, подключитесь и повторите — загрузчик остаётся доступным.</p>
+
+  <h2 class="sec">После прошивки</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>Первая настройка</h3>
+      <p>Выберите роль (SERVER или CLIENT), задайте Wi-Fi и пароль веб-интерфейса, настройте профиль радио и подтвердите антенну. Подробно: <a href="https://github.com/f1devbin/lora-inet/blob/main/README.ru.md#быстрый-старт">Быстрый старт</a>.</p>
+    </div>
+    <div class="card">
+      <h3>Связать две платы</h3>
+      <p>Обеим платам нужен <b>один и тот же сетевой ключ</b> и одинаковый профиль радио. Сгенерируйте ключ на одной плате и перенесите на другую (Безопасность → сетевой ключ или <code>tools/netkey_copy.py</code>).</p>
+    </div>
+  </div>
+
+  <h2 class="sec">Если не получается</h2>
+  <details>
+    <summary>«Failed to connect» или порт не появляется в списке</summary>
+    <ul>
+      <li>Попробуйте другой USB-кабель (с данными) и другой порт; не используйте неподключённые хабы.</li>
+      <li>Windows: поставьте драйвер CP210x/CH9102 и проверьте «Диспетчер устройств».</li>
+      <li>Linux: добавьте пользователя в <code>dialout</code> и войдите заново.</li>
+      <li>Закройте программы, занявшие порт: <code>pio device monitor</code>, <code>minicom</code>, Arduino IDE.</li>
+      <li>Если плата не входит в загрузчик: зажмите <b>BOOT</b>, подключите USB, отпустите BOOT и снова нажмите «Установить».</li>
+    </ul>
+  </details>
+  <details>
+    <summary>«Web Serial не поддерживается»</summary>
+    <ul>
+      <li>Откройте страницу в Chrome или Edge на компьютере, по HTTPS, в отдельной вкладке.</li>
+      <li>В некоторых корпоративных браузерах доступ к порту запрещён политикой.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>Плата прошилась, но точка доступа не появляется</summary>
+    <ul>
+      <li>Подождите 10–15 секунд и нажмите RESET один раз.</li>
+      <li>Посмотрите на OLED: там показаны имя точки доступа и IP.</li>
+      <li>Перепрошейте с опцией стирания: таблица разделов от старой прошивки может не подходить.</li>
+    </ul>
+  </details>
+
+  <h2 class="sec">Ссылки</h2>
+  <ul>
+    <li><a href="https://github.com/f1devbin/lora-inet">Исходный код и документация</a> (README, протокол, железо, план тестов)</li>
+    <li><a href="https://github.com/f1devbin/lora-inet/blob/main/docs/HARDWARE.md">Железо и распиновка</a></li>
+    <li><a href="https://github.com/f1devbin/lora-inet/releases">Все релизы</a></li>
+    <li><a href="https://github.com/f1devbin/lora-inet/blob/main/LICENSE">Лицензия MIT</a></li>
+  </ul>
+  <p class="small">Экспериментальная прошивка, предоставляется как есть, без гарантий. Мощность и скважность радио — ответственность оператора.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>lora-inet — LoRa-шлюз для ESP32 + SX1278</span>
+    <a href="https://github.com/f1devbin/lora-inet">GitHub</a>
+    <a href="index.html" hreflang="en" lang="en">English version</a>
+    <span>MIT</span>
+  </div>
+</footer>
+
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+</body>
+</html>

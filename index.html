@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lora-inet flasher — LoRa gateway firmware for ESP32 + SX1278 (433 MHz)</title>
+<meta name="description" content="Flash the lora-inet LoRa gateway firmware to a LILYGO T3 V1.6.1 (ESP32 + SX1278, 433 MHz) straight from Chrome or Edge. No toolchain, no PlatformIO, no command line.">
+<meta name="keywords" content="lora-inet, LoRa gateway, ESP32, SX1278, 433 MHz, firmware flasher, web serial, esp-web-tools, LILYGO T3, ESP-IDF">
+<link rel="canonical" href="https://f1devbin.github.io/lora-inet/">
+<link rel="alternate" hreflang="en" href="https://f1devbin.github.io/lora-inet/">
+<link rel="alternate" hreflang="ru" href="https://f1devbin.github.io/lora-inet/ru.html">
+<link rel="alternate" hreflang="x-default" href="https://f1devbin.github.io/lora-inet/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="lora-inet">
+<meta property="og:title" content="lora-inet flasher — LoRa gateway firmware for ESP32 + SX1278">
+<meta property="og:description" content="Install the lora-inet LoRa gateway firmware on an ESP32 + SX1278 board from the browser. Version 0.4.1-stage3.">
+<meta property="og:url" content="https://f1devbin.github.io/lora-inet/">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://f1devbin.github.io/lora-inet/assets/og-en.png">
+<meta property="og:image" content="https://f1devbin.github.io/lora-inet/assets/og-en.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="lora-inet — LoRa gateway firmware flasher">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0a0a'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ffe14d'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "lora-inet",
+  "alternateName": "LoRa Internet Gateway",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "ESP32",
+  "description": "Experimental open-source firmware that turns ESP32 + SX1278 boards into a long-range LoRa gateway between a home server and an off-grid site: reliable transport, coverage survey, MQTT data channel and a slow IP tunnel.",
+  "url": "https://github.com/f1devbin/lora-inet",
+  "downloadUrl": "https://f1devbin.github.io/lora-inet/",
+  "license": "https://opensource.org/license/mit",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "F1DevBin", "url": "https://github.com/f1devbin" }
+}
+</script>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./"><span class="dot"></span>lora-inet</a>
+    <nav aria-label="Main">
+      <a href="https://github.com/f1devbin/lora-inet">GitHub</a>
+      <a href="https://github.com/f1devbin/lora-inet#readme">Docs</a>
+      <a href="https://github.com/f1devbin/lora-inet/releases">Releases</a>
+      <a class="lang" href="ru.html" hreflang="ru" lang="ru">Русский</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>Flash lora-inet in your browser</h1>
+    <p class="lead">LoRa gateway firmware for <b>ESP32 + SX1278</b> boards (LILYGO T3 V1.6.1 / LoRa32 V2.1_1.6, 433 MHz). Plug the board into USB and install it from Chrome or Edge — no PlatformIO, no esptool, no command line.</p>
+    <span class="pill"><span class="dot"></span><b>v0.4.1-stage3</b> · ESP32 · 4 MB flash · MIT</span>
+  </section>
+
+  <section class="install" id="install">
+    <div class="card">
+      <h2>Connect and install</h2>
+      <p>Connect the board with a USB <b>data</b> cable, then pick its serial port in the browser dialog.</p>
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate" class="btn" type="button">Connect and install</button>
+        <span slot="unsupported" class="msg bad">Web Serial is not available in this browser. Use Chrome or Edge on a desktop (Windows, macOS or Linux).</span>
+        <span slot="not-allowed" class="msg bad">Serial access is blocked here. Open this page in a normal browser tab over HTTPS, not inside an iframe.</span>
+      </esp-web-install-button>
+      <p class="fine">The browser asks for permission to access the serial port. Nothing is uploaded anywhere; the firmware files are served from this page.</p>
+    </div>
+  </section>
+
+  <h2 class="sec">Before you start</h2>
+  <ul>
+    <li><b>Chrome or Edge 89+</b> on a desktop. Firefox and Safari do not support Web Serial.</li>
+    <li>A USB <b>data</b> cable (many charge-only cables have no data lines).</li>
+    <li>Board: LILYGO T3 V1.6.1 / LoRa32 V2.1_1.6, ESP32-PICO-D4, SX1278, 4 MB flash. This build is <b>not</b> for ESP32-S2/S3/C3 boards.</li>
+    <li>Windows: a CP210x or CH9102 USB-serial driver may be needed. Linux: your user must be in the <code>dialout</code> group.</li>
+    <li>The <b>433 MHz antenna must be connected</b> before the board transmits. The firmware refuses to transmit until the antenna is confirmed in the web UI.</li>
+  </ul>
+
+  <div class="warn danger">
+    <h2>Back up settings and the network key first</h2>
+    <p>If this board already runs lora-inet, erasing the flash removes Wi-Fi settings, the web password <b>and the network key</b>. Without the same key on both boards the link stops working and the key must be copied again.</p>
+    <ul>
+      <li>Export or write down the network key (Security → network key).</li>
+      <li>Keep a full flash backup: <code>tools/backup_flash.sh /dev/serial/by-id/… board-a</code>.</li>
+      <li>The installer offers an erase option; use it for the first install or when switching from other firmware (e.g. Meshtastic).</li>
+    </ul>
+  </div>
+
+  <h2 class="sec">What happens when you click install</h2>
+  <ol>
+    <li>The browser connects to the ESP32 bootloader over USB.</li>
+    <li>It writes the bootloader, the partition table, the OTA metadata and the application — about 1.1 MB in total.</li>
+    <li>The board reboots into lora-inet. The first boot takes a few seconds and runs a self-test.</li>
+    <li>A Wi-Fi access point <code>LoRaGW-XXXX</code> appears. Join it and open <a href="http://10.10.10.10/">http://10.10.10.10/</a>; the password is shown on the OLED until it is changed.</li>
+  </ol>
+  <p class="small">Do not unplug the board while flashing. If the upload fails, reconnect and try again — the bootloader stays accessible.</p>
+
+  <h2 class="sec">After flashing</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>First setup</h3>
+      <p>Choose the role (SERVER or CLIENT), set the Wi-Fi and the web password, configure the radio profile and confirm the antenna. Details: <a href="https://github.com/f1devbin/lora-inet#quick-start">Quick start</a>.</p>
+    </div>
+    <div class="card">
+      <h3>Pair two boards</h3>
+      <p>Both boards need the <b>same network key</b> and the same radio profile. Generate the key on one board and copy it to the other (Security → network key, or <code>tools/netkey_copy.py</code>).</p>
+    </div>
+  </div>
+
+  <h2 class="sec">Troubleshooting</h2>
+  <details>
+    <summary>“Failed to connect” or no serial port in the list</summary>
+    <ul>
+      <li>Use another USB cable (data lines) and another port; avoid unpowered hubs.</li>
+      <li>Windows: install the CP210x/CH9102 driver and check Device Manager.</li>
+      <li>Linux: add your user to <code>dialout</code>, then log out and back in.</li>
+      <li>Close programs that hold the port: <code>pio device monitor</code>, <code>minicom</code>, Arduino IDE.</li>
+      <li>If the board does not enter the bootloader, hold <b>BOOT</b>, plug USB in, release BOOT, then click install again.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>“Web Serial is not supported”</summary>
+    <ul>
+      <li>Open the page in Chrome or Edge on a desktop, over HTTPS, in a top-level tab.</li>
+      <li>Some managed browsers disable serial access by policy.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>The board flashes but no access point appears</summary>
+    <ul>
+      <li>Wait 10–15 seconds and press RESET once.</li>
+      <li>Check the OLED: the AP name and IP are shown there.</li>
+      <li>Reinstall with the erase option; a partition table from older firmware may be incompatible.</li>
+    </ul>
+  </details>
+
+  <h2 class="sec">Links</h2>
+  <ul>
+    <li><a href="https://github.com/f1devbin/lora-inet">Source code and documentation</a> (README, protocol, hardware, test plan)</li>
+    <li><a href="https://github.com/f1devbin/lora-inet/blob/main/docs/HARDWARE.md">Hardware and pinout</a></li>
+    <li><a href="https://github.com/f1devbin/lora-inet/releases">All releases</a></li>
+    <li><a href="https://github.com/f1devbin/lora-inet/blob/main/LICENSE">MIT license</a></li>
+  </ul>
+  <p class="small">Experimental firmware, provided as is, without warranty. Radio power and duty-cycle limits are the operator's responsibility.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>lora-inet — LoRa gateway for ESP32 + SX1278</span>
+    <a href="https://github.com/f1devbin/lora-inet">GitHub</a>
+    <a href="ru.html" hreflang="ru" lang="ru">Русская версия</a>
+    <span>MIT</span>
+  </div>
+</footer>
+
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+</body>
+</html>
