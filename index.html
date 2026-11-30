@@ -91,6 +91,7 @@
       <li>Export or write down the network key (Security → network key).</li>
       <li>Keep a full flash backup: <code>tools/backup_flash.sh /dev/serial/by-id/… board-a</code>.</li>
       <li>The installer offers an erase option; use it for the first install or when switching from other firmware (e.g. Meshtastic).</li>
+      <li>Boards still on the old partition table A (before 0.4.0) must be installed with erase, or migrated first with <code>tools/migrate_partitions.sh</code>.</li>
     </ul>
   </div>
 
