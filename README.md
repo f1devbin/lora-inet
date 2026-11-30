@@ -2,7 +2,7 @@
 
 [Русская версия](README.ru.md)
 
-**LoRa gateway firmware** for **LILYGO T3 V1.6.1 / LoRa32 V2.1_1.6** boards (ESP32 + SX1278, 433 MHz, **ESP-IDF**): a long-range point-to-point link that connects a place without Internet (e.g. a summer house) to a home server. Two services share one radio link:
+**LoRa gateway firmware** for **LILYGO T3 V1.6.1 / LoRa32 V2.1_1.6** boards (ESP32 + SX1278, 433 MHz, **ESP-IDF**): a long-range point-to-point link that connects an off-grid place without Internet (e.g. a summer house) to a home server. Two services share one radio link:
 
 - **Data channel MQTT ↔ LoRa** — sensors and switches at the remote site appear in Home Assistant at home. Works over long range on slow profiles.
 - **IP tunnel** — real (slow) Internet for phones and laptops at the remote site.
