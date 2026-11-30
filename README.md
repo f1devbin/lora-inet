@@ -55,6 +55,8 @@ Pin map, revisions and how to check your board: [docs/HARDWARE.md](docs/HARDWARE
 
 ## Quick start
 
+**Flash from the browser:** open **[f1devbin.github.io/lora-inet](https://f1devbin.github.io/lora-inet/)** in Chrome or Edge, connect the board over USB and install the current build — no toolchain, no command line. The manual build follows.
+
 Requirements: Python 3, [PlatformIO Core](https://platformio.org/install/cli), a USB data cable.
 
 ```bash

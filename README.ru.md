@@ -55,6 +55,8 @@ LoRa медленная и полудуплексная. **Расчётное** 
 
 ## Быстрый старт
 
+**Прошивка из браузера:** откройте **[f1devbin.github.io/lora-inet](https://f1devbin.github.io/lora-inet/)** в Chrome или Edge, подключите плату по USB и установите текущую сборку — без инструментов и командной строки. Ручная сборка ниже.
+
 Нужно: Python 3, [PlatformIO Core](https://platformio.org/install/cli), USB-кабель с данными.
 
 ```bash
